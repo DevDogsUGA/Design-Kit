@@ -2,7 +2,6 @@
  * What the review server knows about the Storybook of the previews. A question
  * that changes nothing waits while Storybook starts again, and shows no error.
  */
-import { REVIEW_PROOF_PATH } from "../storybook/review-settings";
 import { HttpError } from "./http-error";
 import type { StorybookState } from "./project";
 
@@ -22,9 +21,13 @@ export interface StorybookLink {
   ask: (path: string) => Promise<unknown>;
   /** Gives the last index during a restart, so the studio keeps working. */
   readIndex: () => Promise<unknown>;
-  /** False for the number of older previews, because they can show old code. */
+  /** Null at once when Storybook gives no answer, and during a restart. */
+  peek: (path: string) => Promise<unknown>;
+  /**
+   * False for the number of older previews, because they can show old code, and
+   * for a request that names none.
+   */
   isCurrent: (run: string | undefined) => boolean;
-  prove: (run: string | undefined, framePage?: string) => Promise<boolean>;
 }
 
 type Answer =
@@ -107,9 +110,6 @@ export function createStorybookLink({
     }
   }
 
-  const isCurrent = (given: string | undefined) =>
-    !isStarting && (given === undefined || given === String(run));
-
   return {
     origin: () => origin,
     state: () => (origin === null ? null : { run, isStarting }),
@@ -126,21 +126,12 @@ export function createStorybookLink({
     ask,
     readIndex: async () =>
       isStarting && index.kind === "answer" ? index.value : ask(INDEX),
-    isCurrent,
-    async prove(given, framePage) {
-      if (!origin || !isCurrent(given)) return false;
+    isCurrent: (given) => !isStarting && given === String(run),
+    async peek(path) {
+      if (origin === null || isStarting) return null;
       const before = run;
-      const answer = await askOnce(origin, REVIEW_PROOF_PATH).catch(() => null);
-      if (run !== before || answer?.kind !== "answer") return false;
-      const data = answer.value;
-      return (
-        typeof data === "object" &&
-        data !== null &&
-        "ok" in data &&
-        data.ok === true &&
-        (framePage === undefined ||
-          ("page" in data && String(data.page) === framePage))
-      );
+      const answer = await askOnce(origin, path).catch(() => null);
+      return run === before && answer?.kind === "answer" ? answer.value : null;
     },
   };
 }

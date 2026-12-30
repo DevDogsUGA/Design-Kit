@@ -12,6 +12,18 @@ export const EDIT_EVENT = "design-kit/edit";
 /** `GET <path>?since=<number of the page>` returns the edits after that page. */
 export const EDITS_PATH = "/__design-kit/edits";
 
+/**
+ * `GET` returns the `PreviewReport` of `preview-report.ts`. A preview page sends
+ * `PageLoads` to the same address.
+ */
+export const PREVIEW_FILES_PATH = "/__design-kit/files";
+
+/** The addresses that the page of a story has loaded. */
+export interface PageLoads {
+  story: string;
+  addresses: string[];
+}
+
 export interface Edit {
   /**
    * The addresses with the code of the file. Null when nobody knows them, and

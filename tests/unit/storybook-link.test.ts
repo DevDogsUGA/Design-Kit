@@ -152,8 +152,8 @@ describe("the link to Storybook", () => {
     link.started(origin());
     expect(link.isCurrent("0")).toBe(false);
     expect(link.isCurrent("1")).toBe(true);
-    // A program that shows no previews does not send the number.
-    expect(link.isCurrent(undefined)).toBe(true);
+    // Without the number, nobody knows which previews the page has shown.
+    expect(link.isCurrent(undefined)).toBe(false);
   });
 });
 

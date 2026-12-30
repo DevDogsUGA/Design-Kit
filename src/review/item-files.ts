@@ -16,8 +16,9 @@ import {
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { DesignKitConfig } from "../core/config";
 import { toPosixPath } from "../core/stories";
-import { type RunCommand, runCommand, sha256 } from "../core/transaction";
-import { hashSource } from "./approval-file";
+import { type RunCommand, runCommand } from "../core/transaction";
+import { type FileChange, hashSource } from "./approval-file";
+import { type FileList, PACKAGES_PATH, sortByPath } from "./file-list";
 import type { ReviewItem } from "./items";
 import {
   changedFolders,
@@ -27,30 +28,8 @@ import {
 import { listPublicFilesOnDisk } from "./public-folders";
 import { findRepository } from "./repository";
 import type { ItemSources, ShownSourceReader, ShownSources } from "./sources";
+import { EMPTY_REPORT, type PreviewReport } from "./preview-report";
 import { canTakeOver, listExtensions } from "./takeover";
-
-/** What the addon knows about the previews of one Storybook process. */
-export interface PreviewReport {
-  files: {
-    /** An absolute path. */
-    file: string;
-    /**
-     * The stories of the pages that have loaded it. Null when a file was asked
-     * for and no page has named it.
-     */
-    stories: string[] | null;
-  }[];
-  /** What the watcher of the builder saw since Storybook started. */
-  events: { kind: "add" | "change" | "unlink"; file: string }[];
-  /** `resolve.extensions` of the builder. */
-  extensions: string[];
-}
-
-export const EMPTY_REPORT: PreviewReport = {
-  files: [],
-  events: [],
-  extensions: [],
-};
 
 /** The file of a list that changed last. */
 export interface ChangedFile {
@@ -59,18 +38,25 @@ export interface ChangedFile {
   at: number;
 }
 
-/** Paths and hashes. Many marks have the same one. */
-export type FileList = Record<string, string>;
-
 export interface ItemLists {
   /** Null while every file on the list is as it was when Storybook started. */
   changed: (item: string) => ChangedFile | null;
-  /** True when a page with the item has said what it loaded. */
-  hasReport: (item: string) => boolean;
-  /** What a mark of the item is about. */
-  describe: (item: string) => Promise<FileList[]>;
+  /** Looks at the files behind the item for a mark that is saved now. */
+  describe: (item: string) => Promise<Look>;
   /** True while each of these files has this content. */
   isCurrent: (list: FileList) => Promise<boolean>;
+}
+
+export interface Look {
+  /** The file that makes the item stale. Null when a mark can count. */
+  change: ChangedFile | null;
+  /** What the mark is about. Its own files are in `ItemFacts.source`. */
+  lists: FileList[];
+  /**
+   * Compares the files with this look, without the ones that Design-Kit changed
+   * itself. Call `ItemFiles.look` first.
+   */
+  again: (changes: readonly FileChange[]) => Promise<ChangedFile | null>;
 }
 
 export interface ItemFiles {
@@ -80,14 +66,19 @@ export interface ItemFiles {
   start: () => void;
   /** Replaces the report of before. */
   report: (report: PreviewReport) => void;
-  /** Looks at the files outside `node_modules`. */
+  /** True when a page with the item has said what it loaded. */
+  hasReport: (item: Pick<ListedItem, "stories">) => boolean;
+  /** Looks at the files outside `node_modules`. It needs a snapshot. */
   read: (
     items: readonly ListedItem[],
     sources: Readonly<Record<string, Pick<ItemSources, "files">>>,
     reader: ShownSourceReader,
     config: DesignKitConfig,
   ) => Promise<ItemLists>;
-  /** Looks at `node_modules` and for new files. Calls that wait share one look. */
+  /**
+   * Looks at `node_modules` and for new files. The look starts after the call,
+   * and calls that wait share one.
+   */
   look: () => Promise<PackageFiles>;
 }
 
@@ -97,9 +88,6 @@ type ListedItem = Pick<ReviewItem, "id" | "kind" | "file" | "stories">;
 const CLOCK_MS = 100;
 /** How long a first read may keep the server from other requests. */
 const TURN_MS = 15;
-/** The path of the installed packages in a list. */
-export const PACKAGES_PATH = "node_modules";
-
 const LOCKFILE =
   /^(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?)$/;
 const CONFIG_SCRIPT =
@@ -150,6 +138,7 @@ export function createItemFiles({
   let known: Set<string> | null = null;
   let packagesChangedAt = 0;
   let looking: Promise<PackageFiles> | null = null;
+  let nextLook: Promise<PackageFiles> | null = null;
   const hashes = new Map<string, { stamp: string; hash: string }>();
 
   // ---- Looking at the disk
@@ -226,6 +215,19 @@ export function createItemFiles({
     if (packages?.hash !== next.hash) packagesChangedAt = Date.now();
     packages = next;
     return next;
+  }
+
+  function look(): Promise<PackageFiles> {
+    const begin = () => {
+      nextLook = null;
+      looking = lookAtPackages().finally(() => {
+        looking = null;
+      });
+      return looking;
+    };
+    if (!looking) return begin();
+    nextLook ??= looking.then(begin, begin);
+    return nextLook;
   }
 
   async function hashOf(file: string): Promise<string | null> {
@@ -311,6 +313,11 @@ export function createItemFiles({
     return { bytes, values };
   }
 
+  const nowAt = (file: string): ChangedFile => ({
+    file: keyOf(file),
+    at: statOf(file)?.ctimeMs ?? Date.now(),
+  });
+
   function newest(changes: Iterable<ChangedFile | null>): ChangedFile | null {
     let last: ChangedFile | null = null;
     for (const change of changes)
@@ -333,11 +340,13 @@ export function createItemFiles({
       settings.filter((file) => CONFIG_SCRIPT.test(basename(file))),
     );
     const from = snapshot;
+    if (from === null)
+      throw new Error("Nobody has remembered the files of the previews yet.");
     const loaded = readLoaded(items, sources, shown);
     const shared = await splitByValue(shown.shared);
 
     const changes = new Map<string, ChangedFile | null>();
-    const changeAt = (from: Snapshot, file: string): ChangedFile | null => {
+    const changeAt = (file: string): ChangedFile | null => {
       let change = changes.get(file);
       if (change === undefined) {
         const event = report.events.findLast((entry) => entry.file === file);
@@ -349,12 +358,15 @@ export function createItemFiles({
       return change;
     };
     /** Files that are new or gone, and could lead an import to another file. */
-    const moved = from === null ? [] : listMoved(from);
+    const moved = listMoved(from);
     const extensions = listExtensions(report.extensions);
     const separateFolders = [[config.paths.draft, config.paths.ui]] as const;
-    const takenOver = (from: Snapshot, others: readonly string[]) =>
+    const takenOver = (
+      others: readonly string[],
+      moves: readonly string[] = moved,
+    ) =>
       newest(
-        moved
+        moves
           .filter((file) =>
             others.some((other) =>
               canTakeOver(keyOf(file), keyOf(other), extensions, {
@@ -377,14 +389,14 @@ export function createItemFiles({
         packages === null ? [] : changedFolders(from.packages, packages);
       const change = newest([
         ...[...new Set([...from.settings, ...settings])].map(
-          (file) => isNew(from.settings, file) ?? changeAt(from, file),
+          (file) => isNew(from.settings, file) ?? changeAt(file),
         ),
         ...[...new Set([...from.publicFiles, ...publicFiles])].map(
-          (file) => isNew(from.publicFiles, file) ?? changeAt(from, file),
+          (file) => isNew(from.publicFiles, file) ?? changeAt(file),
         ),
-        ...shared.bytes.map((file) => changeAt(from, file)),
+        ...shared.bytes.map((file) => changeAt(file)),
         compareValues(from.firstShared, shared.values),
-        takenOver(from, Object.keys(shown.shared).map(pathOf)),
+        takenOver(Object.keys(shown.shared).map(pathOf)),
         ...folders
           .slice(0, 1)
           .map((folder) => ({ file: keyOf(folder), at: packagesChangedAt })),
@@ -412,30 +424,31 @@ export function createItemFiles({
     ): Promise<ChangedFile | null> {
       const files = sources[item.id]?.files ?? {};
       const own = await splitByValue(files);
-      const styles = Object.keys(shown.items[item.id]?.styles ?? {}).map(
-        pathOf,
-      );
-      const others = [...styles, ...(loaded.files.get(item.id) ?? [])];
+      const others = othersOf(item.id);
+      ownBytes.set(item.id, own.bytes);
       const before = from.first.get(item.id);
       const name = `item ${item.id}`;
       const change = newest([
-        ...[...own.bytes, ...others].map((file) => changeAt(from, file)),
+        ...[...own.bytes, ...others].map((file) => changeAt(file)),
         before
           ? compareValues(before, files)
           : changeOfValues(from, own.values),
-        takenOver(from, [...Object.keys(files).map(pathOf), ...others]),
+        takenOver([...Object.keys(files).map(pathOf), ...others]),
       ]);
       if (!before) from.first.set(item.id, files);
       return keep(from, name, change);
     }
 
-    const forAll = from && (await changedForAll(from));
+    /** The style sheets behind index files, and what only a page has loaded. */
+    const othersOf = (id: string): string[] => [
+      ...Object.keys(shown.items[id]?.styles ?? {}).map(pathOf),
+      ...(loaded.files.get(id) ?? []),
+    ];
+    const ownBytes = new Map<string, string[]>();
+    const forAll = await changedForAll(from);
     const changed = new Map<string, ChangedFile | null>();
     for (const item of items)
-      changed.set(
-        item.id,
-        from && newest([forAll, await changedFor(from, item)]),
-      );
+      changed.set(item.id, newest([forAll, await changedFor(from, item)]));
 
     const describeFiles = async (
       files: Iterable<string>,
@@ -454,25 +467,97 @@ export function createItemFiles({
       return sortByPath([...found, ...Object.entries(values)]);
     };
 
-    return {
-      changed: (item) => changed.get(item) ?? null,
-      hasReport: (item) => loaded.reported.has(item),
-      async describe(item) {
-        const mine = new Set([
-          ...Object.keys(shown.items[item]?.styles ?? {}).map(pathOf),
-          ...(loaded.files.get(item) ?? []),
-        ]);
-        const lists = await Promise.all([
-          describeFiles(mine),
-          describeFiles(shared.bytes, shared.values),
-          describeFiles(settings),
-          describeFiles(publicFiles),
-        ]);
-        return [
+    async function describe(id: string): Promise<Look> {
+      const mine = [
+        ...new Set([...othersOf(id), ...(loaded.unnamed.get(id) ?? [])]),
+      ];
+      const own = ownBytes.get(id) ?? [];
+      const all = [
+        ...new Set([
+          ...own,
+          ...mine,
+          ...shared.bytes,
+          ...settings,
+          ...publicFiles,
+        ]),
+      ];
+      const values = Object.keys(shared.values).map(pathOf);
+      const stamps = new Map(
+        [...all, ...values].map((file) => [file, stampOf(file)]),
+      );
+      const [packagesThen, knownThen] = [packages, known];
+      const lists = await Promise.all([
+        describeFiles(mine),
+        describeFiles(shared.bytes, shared.values),
+        describeFiles(settings),
+        describeFiles(publicFiles),
+      ]);
+      /** The last of these files that is not as in this look. */
+      const compare = (files: readonly string[]) =>
+        newest(
+          files.filter((file) => stampOf(file) !== stamps.get(file)).map(nowAt),
+        );
+      return {
+        // The files can change while this reads them.
+        change: newest([
+          changed.get(id) ?? null,
+          ...(loaded.unnamed.get(id) ?? []).map(changeAt),
+          compare(all),
+        ]),
+        lists: [
           ...lists,
           ...(packages === null ? [] : [{ [PACKAGES_PATH]: packages.hash }]),
-        ].filter((list) => Object.keys(list).length > 0);
-      },
+        ].filter((list) => Object.keys(list).length > 0),
+        async again(changes) {
+          const written = new Set(
+            changes.flatMap(({ from, to }) => [pathOf(from), pathOf(to)]),
+          );
+          const isOther = (file: string) => !written.has(file);
+          const joined = [...listSettings(), ...listPublicFilesOnDisk(appDir)];
+          const folders =
+            packagesThen && packages
+              ? changedFolders(packagesThen, packages)
+              : [];
+          const moves = [
+            ...[...(known ?? [])].filter((file) => !knownThen?.has(file)),
+            ...[...(knownThen ?? [])].filter((file) => !statOf(file)),
+          ].filter(isOther);
+          return newest([
+            compare(all.filter(isOther)),
+            ...joined
+              .filter((file) => isOther(file) && !stamps.has(file))
+              .map(nowAt),
+            await compareIndexFiles(values.filter(isOther)),
+            takenOver([...all, ...values], moves),
+            ...folders.slice(0, 1).map((folder) => ({
+              file: keyOf(folder),
+              at: packagesChangedAt,
+            })),
+          ]);
+        },
+      };
+
+      /** A new export for another component changes nothing. */
+      async function compareIndexFiles(files: string[]) {
+        const edited = files.filter(
+          (file) => stampOf(file) !== stamps.get(file),
+        );
+        if (edited.length === 0) return null;
+        const { shared: now } = await reader.readShown(
+          items,
+          settings.filter((file) => CONFIG_SCRIPT.test(basename(file))),
+        );
+        return newest(
+          edited
+            .filter((file) => now[keyOf(file)] !== shared.values[keyOf(file)])
+            .map(nowAt),
+        );
+      }
+    }
+
+    return {
+      changed: (item) => changed.get(item) ?? null,
+      describe,
       async isCurrent(list) {
         for (const [key, hash] of Object.entries(list)) {
           if (key === PACKAGES_PATH) {
@@ -492,8 +577,14 @@ export function createItemFiles({
     items: readonly ListedItem[],
     sources: Readonly<Record<string, Pick<ItemSources, "files">>>,
     shown: ShownSources,
-  ): { files: Map<string, string[]>; reported: Set<string> } {
-    const componentOf = (story: string) => story.replace(/--.*$/, "");
+  ): {
+    files: Map<string, string[]>;
+    /**
+     * By item without a page that has said what it loaded. Every loaded file
+     * that the reader does not know can be one of its files.
+     */
+    unnamed: Map<string, string[]>;
+  } {
     const byComponent = new Map<string, Set<string>>();
     const nobody = new Set<string>();
     for (const { file, stories } of report.files) {
@@ -511,7 +602,7 @@ export function createItemFiles({
       ]),
     );
     const files = new Map<string, string[]>();
-    const reported = new Set<string>();
+    const unnamed = new Map<string, string[]>();
     for (const { id, stories } of items) {
       const own = sources[id]?.files ?? {};
       const leftOut = new Set(shown.items[id]?.leftOut);
@@ -519,22 +610,25 @@ export function createItemFiles({
       const mine = [...pages].flatMap((page) => [
         ...(byComponent.get(page) ?? []),
       ]);
-      if (mine.length > 0) reported.add(id);
-      files.set(
-        id,
-        [...mine, ...[...nobody].filter((file) => !known.has(file))].filter(
-          (file) => {
-            const key = keyOf(file);
-            return (
-              !leftOut.has(file) &&
-              !Object.hasOwn(own, key) &&
-              !Object.hasOwn(shown.shared, key)
-            );
-          },
-        ),
-      );
+      const isMine = (file: string) => {
+        const key = keyOf(file);
+        return (
+          !leftOut.has(file) &&
+          !Object.hasOwn(own, key) &&
+          !Object.hasOwn(shown.shared, key)
+        );
+      };
+      const isUnknown = (file: string) => !known.has(file);
+      files.set(id, [...mine, ...[...nobody].filter(isUnknown)].filter(isMine));
+      if (mine.length === 0)
+        unnamed.set(
+          id,
+          report.files
+            .map(({ file }) => file)
+            .filter((file) => isUnknown(file) && isMine(file)),
+        );
     }
-    return { files, reported };
+    return { files, unnamed };
   }
 
   function listMoved(from: Snapshot): string[] {
@@ -571,7 +665,7 @@ export function createItemFiles({
           turn = performance.now();
         }
       }
-      const next = await lookAtPackages();
+      const next = await look();
       report = EMPTY_REPORT;
       snapshot = {
         startedAt: null,
@@ -588,22 +682,19 @@ export function createItemFiles({
     report(next) {
       report = next;
     },
-    read,
-    look() {
-      looking ??= lookAtPackages().finally(() => {
-        looking = null;
-      });
-      return looking;
+    hasReport({ stories }) {
+      const pages = new Set(stories.map(({ id }) => componentOf(id)));
+      return report.files.some(({ stories: named }) =>
+        named?.some((story) => pages.has(componentOf(story))),
+      );
     },
+    read,
+    look,
   };
 }
 
-/** The name of a list in the saved review. */
-export const nameOfList = (list: FileList): string =>
-  sha256(JSON.stringify(sortByPath(Object.entries(list)))).slice(0, 16);
-
-const sortByPath = (entries: readonly [string, string][]): FileList =>
-  Object.fromEntries([...entries].sort(([a], [b]) => (a < b ? -1 : 1)));
+/** The part of a story's id that all stories of one title share. */
+const componentOf = (story: string) => story.replace(/--.*$/, "");
 
 const statOf = (file: string) => statSync(file, { throwIfNoEntry: false });
 

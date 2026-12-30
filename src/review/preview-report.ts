@@ -1,0 +1,58 @@
+/** What the addon tells the review server about the previews. */
+import { resolve } from "node:path";
+import type { PageLoads } from "./frame-messages";
+import { isRecord, readList } from "./values";
+
+const EVENTS = ["add", "change", "unlink"] as const;
+
+/** What the addon knows about the previews of one Storybook process. */
+export interface PreviewReport {
+  files: {
+    /** An absolute path. */
+    file: string;
+    /**
+     * The stories of the pages that have loaded it. Null when a file was asked
+     * for and no page has named it.
+     */
+    stories: string[] | null;
+  }[];
+  /** What the watcher of the builder saw since Storybook started. */
+  events: { kind: (typeof EVENTS)[number]; file: string }[];
+  /** `resolve.extensions` of the builder. */
+  extensions: string[];
+}
+
+export const EMPTY_REPORT: PreviewReport = {
+  files: [],
+  events: [],
+  extensions: [],
+};
+
+const readText = (value: unknown): string | null =>
+  typeof value === "string" ? value : null;
+
+/** Null for an answer that the addon of this version did not write. */
+export function parseReport(value: unknown): PreviewReport | null {
+  if (!isRecord(value)) return null;
+  const files = readList(value.files, (entry) => {
+    if (!isRecord(entry) || typeof entry.file !== "string") return null;
+    const stories =
+      entry.stories === null ? null : readList(entry.stories, readText);
+    if (stories === null && entry.stories !== null) return null;
+    // The addon writes a path with forward slashes, also on Windows.
+    return { file: resolve(entry.file), stories };
+  });
+  const events = readList(value.events, (entry) => {
+    if (!isRecord(entry) || typeof entry.file !== "string") return null;
+    const kind = EVENTS.find((known) => known === entry.kind);
+    return kind ? { kind, file: resolve(entry.file) } : null;
+  });
+  const extensions = readList(value.extensions, readText);
+  return files && events && extensions ? { files, events, extensions } : null;
+}
+
+export function parsePageLoads(value: unknown): PageLoads | null {
+  if (!isRecord(value) || typeof value.story !== "string") return null;
+  const addresses = readList(value.addresses, readText);
+  return addresses && { story: value.story, addresses };
+}

@@ -97,7 +97,7 @@ export async function runReview(
       assets: join(packageRoot(), "dist/review"),
       appDir: options.cwd,
       config,
-      provePreviews: true,
+      followPreviews: true,
       project: {
         name: readAppName(options.cwd),
       },
@@ -157,13 +157,13 @@ export async function runReview(
       );
       if (loopError !== null) throw new StorybookError(loopError, "loop");
       // The server has to know it first, so a question waits for the next start.
-      const taken = server.restartStorybook(cause);
+      server.restartStorybook();
       console.error(
         reason
           ? `Storybook starts again. ${reason}`
           : "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
       );
-      await Promise.all([taken, stopOld()]);
+      await stopOld();
       const delay = restarts.delayMs();
       if (delay > 0)
         await sleep(delay, undefined, { signal: stopping.signal }).catch(
@@ -173,6 +173,7 @@ export async function runReview(
     }
     const start = async (port?: number, forcePackages = false) => {
       while (!stopping.signal.aborted) {
+        await server.beforeStart();
         restarts.started();
         try {
           const next = await startStorybook({

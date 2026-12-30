@@ -2,6 +2,8 @@
  * What an action changes. Every function returns a new saved review and reads no
  * file. `approve` and `withdraw` are not here, because they change files.
  */
+import { isDeepStrictEqual } from "node:util";
+import { type FileChange, followChanges } from "./approval-file";
 import {
   isSameChoice,
   normalizeChoice,
@@ -15,14 +17,17 @@ import {
   type Decision,
   type RequestedChange,
   type StudioAction,
+  UNCHECKED,
   type VariationKey,
 } from "./contract";
 import { renameInEvents } from "./events";
+import { type FileList, nameOfList } from "./file-list";
 import type { ReviewItem } from "./items";
 import { rememberMove, settleEarlierMoves } from "./moves";
 import { forgetAsked, keepPlay } from "./play-answers";
 import { DEVICE_IDS, isSameSize, isThemed } from "./project";
 import {
+  isAboutNow,
   isWaived,
   type Progress,
   type Review,
@@ -180,12 +185,32 @@ export function affectedItems(
   }
 }
 
-/** Returns the same saved review when the action changes nothing. */
+/** True when the action says what somebody saw in a preview. */
+export const dependsOnPreviews = (action: BookAction): boolean =>
+  (action.type === "report-checks" && !isTakingBackChecks(action)) ||
+  action.type === "approve" ||
+  (action.type === "mark-variations" && action.isApproved);
+
+/** True when every reported variation only opens its checks again. */
+const isTakingBackChecks = (
+  action: Extract<BookAction, { type: "report-checks" }>,
+): boolean =>
+  action.results.length > 0 &&
+  action.results.every(
+    ({ issues }) =>
+      issues.length > 0 && issues.every(({ rule }) => rule === UNCHECKED),
+  );
+
+/**
+ * Returns the same saved review when the action changes nothing. `lists` has the
+ * files behind the previews of the item, when the review follows them.
+ */
 export function applyAction(
   review: Review,
   action: SavedAction,
   actor: Actor,
   now: number,
+  lists?: readonly FileList[],
 ): ActionChange {
   // A file can still change after the review was read. Then the answer is saved
   // for the old source, and does not count for the new one.
@@ -210,9 +235,9 @@ export function applyAction(
     case "mark-addressed":
       return markAddressed(review, action, actor, now);
     case "mark-variations":
-      return markVariations(review, action, now);
+      return markVariations(review, action, now, lists);
     case "report-checks":
-      return reportChecks(review, action);
+      return reportChecks(review, action, lists);
     case "waive":
       return waive(review, action, now);
     case "send-feedback":
@@ -537,6 +562,7 @@ function markVariations(
     isApproved,
   }: Extract<SavedAction, { type: "mark-variations" }>,
   now: number,
+  lists: readonly FileList[] | undefined,
 ): ActionChange {
   const found = findVariations(review, id, variations);
   if ("error" in found) return refuse(found.error);
@@ -555,13 +581,20 @@ function markVariations(
     if (isApproved) approved.add(key);
     else approved.delete(key);
   }
+  const before = own(review.saved.approved, id);
+  const noted = noteLists(
+    review.saved,
+    before && isAboutNow(review.facts, id, before) ? before : null,
+    lists,
+  );
   return accept({
-    ...review.saved,
+    ...noted.saved,
     approved: {
       ...review.saved.approved,
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
         devices: review.facts.devices,
+        ...noted.stamp,
         isThemed: isThemed(review.facts),
         variations: [...approved],
         at: after(review, id, now),
@@ -573,6 +606,7 @@ function markVariations(
 function reportChecks(
   review: Review,
   { item: id, results }: Extract<SavedAction, { type: "report-checks" }>,
+  lists: readonly FileList[] | undefined,
 ): ActionChange {
   const found = findVariations(
     review,
@@ -584,17 +618,21 @@ function reportChecks(
   const { devices } = review.facts;
   const saved = own(review.saved.checks, id);
   const before =
-    saved?.source === source && saved.isThemed === isThemed(review.facts)
+    saved &&
+    isAboutNow(review.facts, id, saved) &&
+    saved.isThemed === isThemed(review.facts)
       ? saved
       : null;
+  const noted = noteLists(review.saved, before, lists);
   const known = before ? keepSizes(before, devices) : {};
   return accept({
-    ...review.saved,
+    ...noted.saved,
     checks: {
       ...review.saved.checks,
       [id]: {
         source,
         devices,
+        ...noted.stamp,
         isThemed: isThemed(review.facts),
         results: {
           ...known,
@@ -614,6 +652,50 @@ function reportChecks(
       },
     },
   });
+}
+
+/**
+ * Saves the lists of an entry. The results of `before` stay in it, so their
+ * lists stay too. All of them are about the files of now, so a list whose files
+ * another one has too says nothing more.
+ */
+function noteLists(
+  saved: SavedReview,
+  before: Stamp | null,
+  lists: readonly FileList[] | undefined,
+): { saved: SavedReview; stamp: Pick<Stamp, "lists"> } {
+  if (lists === undefined) return { saved, stamp: {} };
+  const found = new Map(lists.map((list) => [nameOfList(list), list]));
+  for (const name of before?.lists ?? []) {
+    const list = own(saved.lists, name);
+    if (list) found.set(name, list);
+  }
+  const isPartOf = (one: FileList, other: FileList) =>
+    Object.entries(one).every(([path, hash]) => own(other, path) === hash);
+  const kept = [...found].filter(
+    ([name, list]) =>
+      ![...found].some(
+        ([other, files]) => other !== name && isPartOf(list, files),
+      ),
+  );
+  return {
+    saved: { ...saved, lists: { ...saved.lists, ...Object.fromEntries(kept) } },
+    stamp: { lists: kept.map(([name]) => name) },
+  };
+}
+
+/** Leaves out the lists that no entry names any more. */
+export function dropUnusedLists(saved: SavedReview): SavedReview {
+  const used = new Set(
+    [...Object.values(saved.approved), ...Object.values(saved.checks)].flatMap(
+      ({ lists = [] }) => lists,
+    ),
+  );
+  const entries = Object.entries(saved.lists);
+  const kept = entries.filter(([name]) => used.has(name));
+  return kept.length === entries.length
+    ? saved
+    : { ...saved, lists: Object.fromEntries(kept) };
 }
 
 /** The results of devices whose preview still has the same size. */
@@ -728,8 +810,10 @@ export function keepApproval(
   review: Review,
   id: string,
   now: number,
+  lists?: readonly FileList[],
 ): SavedReview {
-  let { saved } = review;
+  const noted = noteLists(review.saved, null, lists);
+  let { saved } = noted;
   for (const decision of review.facts.decisions) {
     if (!decision.items.includes(id)) continue;
     const progress = review.progress(decision);
@@ -744,6 +828,7 @@ export function keepApproval(
       [id]: {
         source: own(review.facts.sources, id)?.source ?? "",
         devices: review.facts.devices,
+        ...noted.stamp,
         isThemed: isThemed(review.facts),
         variations: review.approvedVariations(id),
         at: time,
@@ -816,6 +901,41 @@ export function moveSources(
     );
   return {
     ...saved,
+    approved: move(saved.approved),
+    checks: move(saved.checks),
+  };
+}
+
+/** The same for the other files behind the entries, after files moved. */
+export function moveLists(
+  saved: SavedReview,
+  changes: readonly FileChange[],
+): SavedReview {
+  const names = new Map<string, string>();
+  const lists: SavedReview["lists"] = {};
+  for (const [name, list] of Object.entries(saved.lists)) {
+    const next = followChanges(list, changes);
+    const nextName = isDeepStrictEqual(next, list) ? name : nameOfList(next);
+    names.set(name, nextName);
+    lists[nextName] = next;
+  }
+  const move = <T extends Stamp>(
+    record: Record<string, T>,
+  ): Record<string, T> =>
+    Object.fromEntries(
+      Object.entries(record).map(([id, entry]) => [
+        id,
+        entry.lists
+          ? {
+              ...entry,
+              lists: entry.lists.map((name) => names.get(name) ?? name),
+            }
+          : entry,
+      ]),
+    );
+  return {
+    ...saved,
+    lists,
     approved: move(saved.approved),
     checks: move(saved.checks),
   };

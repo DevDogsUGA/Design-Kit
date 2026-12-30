@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
 import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
+import { PREVIEW_FILES_PATH } from "../../src/review/frame-messages";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { readSettings } from "../../src/review/settings";
 import { REVIEW_PROPS_PATH } from "../../src/storybook/review-settings";
@@ -117,6 +118,18 @@ beforeAll(async () => {
       response.end(JSON.stringify(index));
     else if (incoming.url === `${REVIEW_PROPS_PATH}?id=ui-button%26x`)
       response.end('{"argTypes":{}}');
+    else if (incoming.url === PREVIEW_FILES_PATH)
+      response.end(
+        JSON.stringify({
+          ...{ events: [], extensions: [] },
+          files: [
+            {
+              file: join(app, "src/ui/button.stories.tsx"),
+              stories: ["ui-button--default"],
+            },
+          ],
+        }),
+      );
     else response.end("not json");
   });
   await new Promise<void>((done) => storybook.listen(0, "127.0.0.1", done));
@@ -278,7 +291,8 @@ describe("the review server", () => {
       variations: ["default/phone/dark"],
       isApproved: true,
     };
-    const response = await post(action);
+    const run = { "x-design-kit-run": "0" };
+    const response = await post(action, run);
     expect(response.status).toBe(200);
     const result = (await response.json()) as {
       ok: boolean;
@@ -291,7 +305,7 @@ describe("the review server", () => {
         .map(({ key }) => key),
     ).toEqual(["default/phone/dark"]);
     // A refusal by the rules is an answer, not an HTTP error.
-    const refused = await post({ ...action, item: "x" });
+    const refused = await post({ ...action, item: "x" }, run);
     expect(refused.status).toBe(200);
     expect(await refused.json()).toMatchObject({
       ok: false,
@@ -596,47 +610,78 @@ describe("the review server", () => {
     const storybookAddress = storybook.address();
     if (!storybookAddress || typeof storybookAddress === "string")
       throw new Error("Storybook did not listen.");
-    server.setStorybook(`http://127.0.0.1:${storybookAddress.port}`);
-    if (!cookie) {
-      const entered = await fetch(server.url, { redirect: "manual" });
-      cookie = entered.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const address = `http://127.0.0.1:${storybookAddress.port}`;
+    const installed = join(app, "node_modules/dep/index.js");
+    mkdirSync(join(app, "node_modules/dep"), { recursive: true });
+    writeFileSync(installed, "1");
+    const following = await startReviewServer({
+      ...options(0),
+      followPreviews: true,
+    });
+    try {
+      const entered = await fetch(following.url, { redirect: "manual" });
+      const signedIn = entered.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const send = async (action: object, run?: string) => {
+        const answer = await fetch(`${following.origin}/_design-kit/review`, {
+          method: "POST",
+          headers: {
+            ...{ cookie: signedIn, origin: following.origin },
+            "content-type": "application/json",
+            ...(run !== undefined && { "x-design-kit-run": run }),
+          },
+          body: JSON.stringify(action),
+        });
+        return answer.json();
+      };
+      const item = "ui-button";
+      const variation = "default/phone/dark";
+      const variationOf = ({ items }: ReviewState) =>
+        items[item]?.variations.find(({ key }) => key === variation);
+      await following.beforeStart();
+      following.setStorybook(address);
+      const state = await following.book.readState();
+      const source = state.items[item]?.source ?? "";
+      const mark = {
+        ...{ type: "mark-variations", item, source, isApproved: true },
+        variations: [variation],
+      };
+      // The studio always knows the run. Nobody can say what another one saw.
+      expect(await send(mark)).toMatchObject({ isFromOldPreview: true });
+      expect(await send(mark, "0")).toMatchObject({ ok: true });
+      const checks = {
+        ...{ type: "report-checks", item, source },
+        results: [{ variation, issues: [] }],
+      };
+      expect(await send(checks, "0")).toMatchObject({ ok: true });
+      const marked = { isApproved: true, issues: [] };
+      const before = await following.book.readState();
+      expect(variationOf(before)).toMatchObject(marked);
+
+      // A restart alone changes nothing that the previews show.
+      following.restartStorybook();
+      await following.beforeStart();
+      following.setStorybook(address);
+      expect(variationOf(await following.book.readState())).toMatchObject(
+        marked,
+      );
+
+      writeFileSync(installed, "2.0");
+      expect(await send(mark, "1")).toMatchObject({
+        ...{ ok: false, isStale: true },
+        error: expect.stringContaining("node_modules/dep changed"),
+      });
+      following.restartStorybook();
+      await following.beforeStart();
+      following.setStorybook(address);
+      const after = await following.book.readState();
+      expect(after.items[item]?.source).toBe(source);
+      expect(variationOf(after)).toMatchObject({
+        isApproved: false,
+        issues: null,
+      });
+      expect(await send(mark, "2")).toMatchObject({ ok: true });
+    } finally {
+      await following.close();
     }
-    const state = await server.book.readState();
-    const item = "ui-button";
-    const source = state.items[item]?.source ?? "";
-    const variation = "default/phone/dark";
-    await post({
-      type: "mark-variations",
-      item,
-      source,
-      variations: [variation],
-      isApproved: true,
-    });
-    await post({
-      type: "report-checks",
-      item,
-      source,
-      results: [{ variation, issues: [] }],
-    });
-    const before = await server.book.readState();
-    expect(
-      before.items[item]?.variations.find(({ key }) => key === variation),
-    ).toMatchObject({
-      isApproved: true,
-      issues: [],
-    });
-    const { storybook: address } = await (
-      await get("/_design-kit/project")
-    ).json();
-    await server.restartStorybook({ kind: "package" });
-    server.setStorybook(address);
-    const after = await server.book.readState();
-    expect(after.items[item]?.source).toBe(source);
-    expect(
-      after.items[item]?.variations.find(({ key }) => key === variation),
-    ).toMatchObject({
-      isApproved: false,
-      issues: null,
-    });
   });
 });

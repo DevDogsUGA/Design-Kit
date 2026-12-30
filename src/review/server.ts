@@ -6,24 +6,19 @@ import {
   type ServerResponse,
 } from "node:http";
 import { join } from "node:path";
-import {
-  REVIEW_PROPS_PATH,
-  type RestartCause,
-} from "../storybook/review-settings";
+import { REVIEW_PROPS_PATH } from "../storybook/review-settings";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { formatDesignKitCommand } from "../core/paths";
 import type { RunCommand } from "../core/transaction";
-import { parseAction } from "./actions";
+import { dependsOnPreviews, parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
 import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
-import {
-  type OldPreviewResult,
-  PRIVATE_FOLDER,
-  type StudioAction,
-  UNCHECKED,
-} from "./contract";
+import { type OldPreviewResult, PRIVATE_FOLDER } from "./contract";
+import { PREVIEW_FILES_PATH } from "./frame-messages";
 import { HttpError } from "./http-error";
-import { PROOF_PAGE_HEADER, RUN_HEADER, type StudioProject } from "./project";
+import { createItemFiles } from "./item-files";
+import { parseReport } from "./preview-report";
+import { RUN_HEADER, type StudioProject } from "./project";
 import { parseSettingsRequest, readPreviews, readSettings } from "./settings";
 import type { SiteState } from "./site";
 import { createSiteProcess, type SiteProcess } from "./site-process";
@@ -60,7 +55,11 @@ export interface ReviewServerOptions {
   runCommand?: RunCommand;
   /** Another program than the built one for the site, in tests. */
   siteProgram?: string;
-  provePreviews?: boolean;
+  /**
+   * A result counts only while the files behind its preview are as they were
+   * when Storybook started. `beforeStart` then has to run before each start.
+   */
+  followPreviews?: boolean;
 }
 
 export interface ReviewServer {
@@ -77,7 +76,11 @@ export interface ReviewServer {
    * Storybook has ended and starts again on the same address. Nothing that an
    * older preview says counts after this call.
    */
-  restartStorybook: (cause?: RestartCause) => void | Promise<void>;
+  restartStorybook: () => void;
+  /**
+   * Remembers every file behind the previews. Start Storybook right after it.
+   */
+  beforeStart: () => Promise<void>;
   /** Waits for a running approval, so its files are complete or restored. */
   close: () => Promise<void>;
 }
@@ -92,10 +95,26 @@ export async function startReviewServer(
   let host = "";
   let origin = "";
 
+  const files = options.followPreviews
+    ? createItemFiles({
+        appDir: options.appDir,
+        ...(options.runCommand && { run: options.runCommand }),
+      })
+    : null;
   const book = createReviewBook({
     appDir: options.appDir,
     config: options.config,
     readIndex: storybook.readIndex,
+    ...(files && {
+      previews: {
+        files,
+        async refresh() {
+          const report = parseReport(await storybook.peek(PREVIEW_FILES_PATH));
+          if (report) files.report(report);
+          return report !== null;
+        },
+      },
+    }),
     ...(options.files && { files: options.files }),
     ...(options.runCommand && { runCommand: options.runCommand }),
   });
@@ -261,16 +280,12 @@ export async function startReviewServer(
         } satisfies OldPreviewResult);
         return;
       }
-      const currentRun = run ?? String(storybook.state()?.run);
-      const framePage = request.headersDistinct[PROOF_PAGE_HEADER]?.[0];
-      const prove =
-        options.provePreviews && dependsOnPreviews(action.action)
-          ? () => storybook.prove(currentRun, framePage)
-          : undefined;
       sendJson(
         response,
         200,
-        await book.act(action.action, { role: "reviewer" }, prove),
+        await book.act(action.action, { role: "reviewer" }, () =>
+          storybook.isCurrent(run),
+        ),
       );
       return;
     }
@@ -373,9 +388,10 @@ export async function startReviewServer(
     agentToken,
     book,
     setStorybook: storybook.started,
-    restartStorybook(cause) {
-      storybook.restarting();
-      if (cause) return book.takeBackPreviewEvidence(cause);
+    restartStorybook: storybook.restarting,
+    async beforeStart() {
+      await files?.takeSnapshot();
+      files?.start();
     },
     close: async () => {
       await new Promise<void>((resolve) => {
@@ -394,22 +410,6 @@ const hasComponent = (index: unknown, component: string): boolean =>
   typeof index.entries === "object" &&
   index.entries !== null &&
   Object.keys(index.entries).some((id) => id.startsWith(`${component}--`));
-
-/** True when every reported variation only reopens checks after an edit or restart. */
-const isTakingBackChecks = (
-  action: Extract<StudioAction, { type: "report-checks" }>,
-): boolean =>
-  action.results.length > 0 &&
-  action.results.every(
-    ({ issues }) =>
-      issues.length > 0 && issues.every(({ rule }) => rule === UNCHECKED),
-  );
-
-/** True when the action says what somebody saw in a preview. */
-const dependsOnPreviews = (action: StudioAction): boolean =>
-  (action.type === "report-checks" && !isTakingBackChecks(action)) ||
-  action.type === "approve" ||
-  (action.type === "mark-variations" && action.isApproved);
 
 /** Reads a JSON body and stops as soon as it is too large. */
 async function readJson(

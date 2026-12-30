@@ -15,12 +15,11 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS, type DesignKitConfig } from "../../src/core/config";
+import { createItemFiles, type ItemFiles } from "../../src/review/item-files";
 import {
-  createItemFiles,
   EMPTY_REPORT,
-  type ItemFiles,
   type PreviewReport,
-} from "../../src/review/item-files";
+} from "../../src/review/preview-report";
 import type { ReviewItem } from "../../src/review/items";
 import { createSourceReader } from "../../src/review/sources";
 
@@ -424,8 +423,20 @@ describe("a file on no list", () => {
   });
 });
 
+describe("a look at the packages", () => {
+  it("starts after the call, and is one for all calls that wait", async () => {
+    const first = files.look();
+    append("node_modules/react/index.js");
+    const [second, third] = [files.look(), files.look()];
+    expect(third).toBe(second);
+    expect(second).not.toBe(first);
+    await second;
+    expect((await read()).changed(FORM.id)?.file).toBe("node_modules/react");
+  });
+});
+
 describe("the saved list", () => {
-  const save = async () => (await read()).describe(FORM.id);
+  const save = async () => (await (await read()).describe(FORM.id)).lists;
   const isCurrent = async (lists: Awaited<ReturnType<typeof save>>) => {
     await files.look();
     const now = await read();

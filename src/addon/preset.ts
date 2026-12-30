@@ -24,7 +24,9 @@ import {
   EDIT_EVENT,
   EDITS_PATH,
   PAGE_ATTRIBUTE,
+  PREVIEW_FILES_PATH,
 } from "../review/frame-messages";
+import { parsePageLoads } from "../review/preview-report";
 import { stopWithReview } from "../review/stop-with-review";
 import {
   BUNDLE_META,
@@ -34,7 +36,6 @@ import {
   REVIEW_CACHE,
   REVIEW_FORCE_PACKAGES,
   REVIEW_ORIGIN_VARIABLE,
-  REVIEW_PROOF_PATH,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
@@ -46,6 +47,7 @@ import {
   type Edits,
 } from "./edits";
 import { createInstalledPackages } from "./installed";
+import { createLoadedFiles, type LoadedFiles } from "./loaded";
 import {
   type Alias,
   createPreviewFiles,
@@ -65,6 +67,8 @@ const REACT_HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
 const ADAPTER_TIMEOUT_MS = 30_000;
 /** An open preview must not keep a package for long after an install. */
 const PACKAGES_MS = 1000;
+/** Characters in the list of one page. A page with 10,000 files stays below. */
+const MAX_LOADS = 2_000_000;
 
 type Use =
   | { kind: "none" }
@@ -101,7 +105,8 @@ interface PresetOptions {
   port?: number;
   presets: { apply: (name: string, value?: unknown) => Promise<unknown> };
 }
-interface Request {
+interface Request extends AsyncIterable<unknown> {
+  method?: string | undefined;
   url?: string | undefined;
   headers: Record<string, string | string[] | undefined>;
 }
@@ -132,7 +137,11 @@ interface Adapter {
 let channel: Channel | null = null;
 let extensions = listExtensions();
 let prepare: ReturnType<typeof preparePackages> | null = null;
-let following: Promise<{ edits: Edits; files: PreviewFiles }> | null = null;
+let following: Promise<{
+  edits: Edits;
+  files: PreviewFiles;
+  loaded: LoadedFiles;
+}> | null = null;
 
 export function experimental_serverChannel(own: Channel): Channel {
   channel = own;
@@ -241,9 +250,9 @@ export function experimental_devServer(
     start,
     closing.signal,
   );
-  let files: PreviewFiles | null = null;
+  let found: Awaited<typeof following> | null = null;
   following.then(
-    (found) => (files = found.files),
+    (now) => (found = now),
     // `EDITS_PATH` gives this error to `design-kit review`, which then stops.
     (error: unknown) => {
       if (closing.signal.aborted) return;
@@ -267,14 +276,14 @@ export function experimental_devServer(
       );
       return;
     }
-    if (pathname === REVIEW_PROOF_PATH) {
-      void following
-        ?.then(async ({ edits }) => {
-          const page = await edits.open();
-          const ok = page !== null && edits.lookAtPackages() === "same";
-          sendJson(response, 200, { ok, page });
-        })
-        .catch(() => sendJson(response, 200, { ok: false }));
+    if (pathname === PREVIEW_FILES_PATH) {
+      void answerFiles(request, following).then(
+        ({ status, body }) => sendJson(response, status, body),
+        (error: unknown) =>
+          sendJson(response, 500, {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
       return;
     }
     if (pathname === EDITS_PATH) {
@@ -291,11 +300,45 @@ export function experimental_devServer(
       );
       return;
     }
-    if (request.headers[OWN_HEADER] === undefined)
-      files?.note(request.url ?? "");
+    if (request.headers[OWN_HEADER] === undefined) {
+      found?.files.note(request.url ?? "");
+      found?.loaded.ask(request.url ?? "");
+    }
     next();
   });
   return app;
+}
+
+/** `GET` is a question of the review server. A preview page sends `POST`. */
+async function answerFiles(
+  request: Request,
+  following: Promise<{ loaded: LoadedFiles }> | null,
+): Promise<{ status: number; body: unknown }> {
+  if (!following) return { status: 503, body: { error: "No previews." } };
+  const { loaded } = await following;
+  if (request.method !== "POST")
+    return { status: 200, body: loaded.report(extensions) };
+  // A page of another site cannot send this type without a question before it.
+  if (request.headers["content-type"] !== "application/json")
+    return { status: 415, body: { error: "Send application/json." } };
+  let text = "";
+  for await (const chunk of request) {
+    text += String(chunk);
+    if (text.length > MAX_LOADS)
+      return { status: 413, body: { error: "The list is too long." } };
+  }
+  const loads = parsePageLoads(parseJson(text));
+  if (!loads) return { status: 400, body: { error: "This is no list." } };
+  loaded.name(loads);
+  return { status: 200, body: {} };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 async function followEdits(
@@ -310,6 +353,7 @@ async function followEdits(
   const root = projectRoot ?? process.cwd();
   const aliases = Array.isArray(alias) ? alias.filter(isAlias) : [];
   const files = createPreviewFiles(root, () => aliases);
+  const loaded = createLoadedFiles(root, files);
   const separateFolders = readSeparateFolders(root);
   const edits = createEdits({
     ...{ root, files, separateFolders, installed, settings, start },
@@ -354,7 +398,9 @@ async function followEdits(
     },
   });
   adapter.onFileChange(({ kind, path }) => {
-    if (!isOwnFile(path)) edits.report(kind, path);
+    if (isOwnFile(path)) return;
+    loaded.watch({ kind, file: path });
+    edits.report(kind, path);
   });
   if (signal.aborted) edits.stop();
   else {
@@ -364,7 +410,7 @@ async function followEdits(
       edits.stop();
     });
   }
-  return { edits, files };
+  return { edits, files, loaded };
 }
 
 const isAlias = (value: unknown): value is Alias =>

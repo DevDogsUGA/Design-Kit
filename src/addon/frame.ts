@@ -5,6 +5,7 @@
 import { EDITS_PATH, PAGE_ATTRIBUTE } from "../review/frame-messages";
 import { OWN_ORIGIN } from "../storybook/review-settings";
 import { type EditSource, startReviewFrame } from "../storybook/review-frame";
+import { sendPageLoads } from "./page-loads";
 
 /** Storybook has its channel only after its first module has run. */
 const LOOK_MS = 20;
@@ -13,6 +14,9 @@ const script = document.currentScript;
 const origin = script?.dataset.origin ?? "";
 const page = script?.getAttribute(PAGE_ATTRIBUTE) ?? null;
 
+// Only the pages of a dev server have a number.
+if (page !== null)
+  sendPageLoads(new URLSearchParams(location.search).get("id"));
 startReviewFrame(
   origin === OWN_ORIGIN ? location.origin : origin,
   page === null ? undefined : followStorybook(Number(page)),

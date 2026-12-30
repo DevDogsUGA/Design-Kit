@@ -289,6 +289,8 @@ export function parseSaved(text: string): SavedReview | null {
       ...events.map(({ id }) => id),
     ),
     seen: readSeen(value.seen),
+    // Without them, the marks do not count, and nothing else is lost.
+    lists: readRecord(value.lists ?? {}, readFileList) ?? {},
   };
 }
 
@@ -430,10 +432,16 @@ function readAddressed(value: unknown): Progress["addressed"] {
 
 function readStamp(value: Record<string, unknown>): Stamp | null {
   const devices = readDevices(value.devices);
+  const lists = readList(value.lists, readString);
   return typeof value.source === "string" && devices
-    ? { source: value.source, devices }
+    ? { source: value.source, devices, ...(lists && { lists }) }
     : null;
 }
+
+const readString = (value: unknown): string | null =>
+  typeof value === "string" ? value : null;
+
+const readFileList = (value: unknown) => readRecord(value, readString);
 
 function readApproved(value: unknown): SavedApprovals | null {
   if (!isRecord(value) || typeof value.at !== "number") return null;

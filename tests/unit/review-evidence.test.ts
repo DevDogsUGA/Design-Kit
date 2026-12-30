@@ -1,0 +1,678 @@
+/**
+ * A mark, a check and an approval count only while the files behind the preview
+ * are as they were when Storybook started. These tests read a real app.
+ */
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { DesignKitConfig } from "../../src/core/config";
+import * as appFunctions from "../../src/review/approvals";
+import {
+  type AppFiles,
+  createReviewBook,
+  type ReviewBook,
+} from "../../src/review/book";
+import type { StudioAction } from "../../src/review/contract";
+import { createItemFiles, type ItemFiles } from "../../src/review/item-files";
+import {
+  EMPTY_REPORT,
+  type PreviewReport,
+} from "../../src/review/preview-report";
+import { createSourceReader } from "../../src/review/sources";
+import { parseSaved } from "../../src/review/store";
+import { type Asked, withPlan, withSeen } from "./review-asked";
+
+/** The clock of the file system counts as 100 ms behind. */
+const PAST_MS = 150;
+
+const reviewer = { role: "reviewer" } as const;
+const config: DesignKitConfig = {
+  schemaVersion: 1,
+  kitVersion: "0.6.0",
+  framework: "vite",
+  colorSchemes: ["light"],
+  paths: {
+    draft: "src/draft",
+    ui: "src/ui",
+    components: "src/components",
+    routes: "src/routes",
+    hooks: "src/hooks",
+    theme: "src/app.css",
+    foundations: "src/design",
+  },
+};
+
+let root: string;
+let app: string;
+let stories: string[];
+let books: ReviewBook[];
+let itemFiles: ItemFiles;
+/** What the addon says. */
+let report: PreviewReport;
+/** Runs once, before the approval moves a file. */
+let beforeMove: () => unknown;
+/** Runs once, while ESLint checks the moved files. */
+let duringChecks: () => unknown;
+
+const at = (path: string) => join(app, path);
+function write(path: string, text: string | object): void {
+  mkdirSync(dirname(at(path)), { recursive: true });
+  writeFileSync(
+    at(path),
+    typeof text === "string" ? text : JSON.stringify(text),
+  );
+}
+const read = (path: string) => readFileSync(at(path), "utf8");
+const append = (path: string) => write(path, `${read(path)}\n`);
+const saved = () => {
+  const found = parseSaved(read(".design-kit/review.json"));
+  if (!found) throw new Error("Nobody can read the saved review.");
+  return found;
+};
+
+/** Writes a component with one story, and returns its item id. */
+function component(path: string, code = ""): string {
+  const name = path.split("/").at(-1) ?? "";
+  const exported = `${name[0]?.toUpperCase()}${name.slice(1)}`;
+  write(`src/${path}.tsx`, `${code}\nexport const ${exported} = () => null;\n`);
+  write(
+    `src/${path}.stories.tsx`,
+    `import { ${exported} } from "./${name}";\nexport default { component: ${exported}, tags: ["proposed"] };\nexport const Default = {};\n`,
+  );
+  stories.push(`src/${path}.stories.tsx`);
+  return path.replaceAll("/", "-");
+}
+/** As Storybook, which makes an id from the folder of the story file. */
+function readIndex(): Promise<unknown> {
+  const found = stories.flatMap((path) =>
+    [path, path.replace("src/draft/", "src/ui/")]
+      .filter((one) => existsSync(at(one)))
+      .slice(0, 1),
+  );
+  return Promise.resolve({
+    entries: Object.fromEntries(
+      found.map((path) => {
+        const item = path
+          .replace(/^src\/|\.stories\.tsx$/g, "")
+          .replaceAll("/", "-");
+        const id = `${item}--default`;
+        return [
+          id,
+          {
+            ...{ id, type: "story", importPath: `./${path}` },
+            ...{ tags: ["proposed"], title: item, name: "Default" },
+          },
+        ];
+      }),
+    ),
+  });
+}
+
+const output = (stdout: string) => ({
+  ...{ status: 0, signal: null, stdout, stderr: "" },
+});
+const files: AppFiles = {
+  ...appFunctions,
+  createSourceReader,
+  planApproval: (options, item) =>
+    appFunctions.planApproval(options, item, {
+      runCommand: () => output("Ada\n"),
+    }),
+  runApproval: (options) =>
+    appFunctions.runApproval(options, {
+      runCommand: async (command) => {
+        if (command === "git") {
+          const change = beforeMove;
+          beforeMove = () => {};
+          await change();
+          return output("Ada\n");
+        }
+        const change = duringChecks;
+        duringChecks = () => {};
+        await change();
+        return output("");
+      },
+    }),
+};
+
+/** A review as `design-kit review` opens it, before Storybook starts. */
+function open({ isFollowing = true } = {}): ReviewBook {
+  itemFiles = createItemFiles({ appDir: app });
+  const followed = itemFiles;
+  const book = createReviewBook({
+    ...{ appDir: app, config, readIndex, files },
+    ...(isFollowing && {
+      previews: {
+        files: followed,
+        refresh: () => {
+          followed.report(report);
+          return Promise.resolve(true);
+        },
+        reportMs: 300,
+      },
+    }),
+  });
+  books.push(book);
+  return book;
+}
+/** Storybook starts, for the first time or again. */
+async function start(): Promise<void> {
+  await sleep(PAST_MS);
+  await itemFiles.takeSnapshot();
+  itemFiles.start();
+}
+async function openStarted(): Promise<ReviewBook> {
+  const book = open();
+  await start();
+  return book;
+}
+
+const page = (item: string, ...paths: string[]) =>
+  paths.map((path) => ({ file: at(path), stories: [`${item}--default`] }));
+
+async function ask(
+  book: ReviewBook,
+  action: Asked<StudioAction>,
+  isSameRun?: () => boolean,
+) {
+  const state = await book.readState();
+  const asked = await withPlan(action, book);
+  return book.act(withSeen<StudioAction>(asked, state), reviewer, isSameRun);
+}
+async function act(book: ReviewBook, action: Asked<StudioAction>) {
+  const result = await ask(book, action);
+  if (!result.ok) throw new Error(result.error);
+  return result;
+}
+const keysOf = async (book: ReviewBook, item: string) =>
+  ((await book.readState()).items[item]?.variations ?? []).map(
+    ({ key }) => key,
+  );
+const markOf = async (book: ReviewBook, item: string) => ({
+  ...{ type: "mark-variations" as const, item, isApproved: true },
+  variations: await keysOf(book, item),
+});
+/** Leaves only Approve. */
+async function finish(book: ReviewBook, item: string) {
+  const mark = await markOf(book, item);
+  await act(book, mark);
+  await act(book, {
+    ...{ type: "report-checks", item },
+    results: mark.variations.map((variation) => ({ variation, issues: [] })),
+  });
+}
+/** Whether every variation has its mark and its check. */
+async function has(book: ReviewBook, item: string) {
+  const all = (await book.readState()).items[item]?.variations ?? [];
+  return {
+    marks: all.length > 0 && all.every(({ isApproved }) => isApproved),
+    checks: all.length > 0 && all.every(({ issues }) => issues !== null),
+  };
+}
+const BOTH = { marks: true, checks: true };
+const NONE = { marks: false, checks: false };
+
+beforeEach(async () => {
+  root = realpathSync.native(
+    mkdtempSync(join(tmpdir(), "design-kit-evidence-")),
+  );
+  app = join(root, "apps/web");
+  stories = [];
+  books = [];
+  beforeMove = duringChecks = () => {};
+  write("../../.gitignore", "node_modules\ndist\ngenerated\n.design-kit\n");
+  write("../../package.json", { workspaces: ["apps/*", "packages/*"] });
+  write("design-kit.json", config);
+  write("package.json", {});
+  write("tsconfig.json", {});
+  write("components.json", {
+    tailwind: { css: "src/app.css" },
+    aliases: { ui: "~/components/ui" },
+  });
+  write(
+    "vitest.config.ts",
+    'import { createStorybookTestProject } from "@devdogsuga/design-kit/vitest";\nexport default { test: { projects: [createStorybookTestProject({ rootDir: "." })] } };\n',
+  );
+  write(
+    ".storybook/main.ts",
+    'export default { addons: ["@storybook/addon-vitest"] };\n',
+  );
+  write(
+    ".storybook/preview.ts",
+    'import "../src/app.css";\nimport "./decorators";\n',
+  );
+  write(".storybook/decorators.ts", "export const color = 1;\n");
+  write("src/app.css", '@import "./tokens.css";\n');
+  write("src/tokens.css", ":root { --gap: 1px; }\n");
+  write("public/logo.svg", "<svg/>");
+  write("src/generated/table.ts", "export const table = 1;\n");
+  write("node_modules/react/index.js", "1");
+  write("../../node_modules/loose/index.js", "1");
+  write("../../packages/team/package.json", { name: "team" });
+  write("../../packages/team/dist/index.js", "1");
+  write("../../packages/team/dist/tokens.css", "");
+  write("../../packages/alias/src/index.ts", 'import "dep";');
+  write("../../packages/alias/node_modules/dep/index.js", "1");
+  symlinkSync(
+    join(root, "packages/team"),
+    join(root, "node_modules/team"),
+    "junction",
+  );
+  component("ui/button", 'import "./button.css";');
+  write("src/ui/button.css", ".button { color: red; }\n");
+  component("ui/tooltip", 'import "./tooltip.css";');
+  write("src/ui/tooltip.css", ".tooltip { color: red; }\n");
+  write("src/ui/other.tsx", "export const Other = 1;\n");
+  write(
+    "src/ui/index.ts",
+    'export { Button } from "./button";\nexport { Tooltip } from "./tooltip";\n',
+  );
+  component("components/form", 'import { Button } from "../ui";');
+  component("draft/chip", "// chip");
+  component("components/panel", 'import { Chip } from "../draft/chip";');
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  report = {
+    ...EMPTY_REPORT,
+    files: [
+      ...page("components-form", "src/components/form.tsx"),
+      ...page("ui-button", "src/ui/button.tsx"),
+      ...page("ui-tooltip", "src/ui/tooltip.tsx"),
+      ...page("draft-chip", "src/draft/chip.tsx"),
+      ...page("components-panel", "src/components/panel.tsx"),
+    ],
+  };
+});
+afterEach(async () => {
+  await Promise.all(books.map((book) => book.close()));
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe("a mark and a check after an edit", () => {
+  it.each<[string, string, () => unknown]>([
+    [
+      "C1, a sheet after its script",
+      "src/ui/button.css",
+      async () => {
+        append("src/ui/button.tsx");
+        await sleep(20);
+        write("src/ui/button.css", ".button { color: blue; }\n");
+      },
+    ],
+    [
+      "C2, a file that goes and comes back",
+      "src/ui/button.tsx",
+      async () => {
+        rmSync(at("src/ui/button.tsx"));
+        await sleep(20);
+        write("src/ui/button.tsx", "export const Button = 2;\n");
+      },
+    ],
+    ["C3, one edit", "src/ui/button.tsx", () => append("src/ui/button.tsx")],
+    [
+      "a Tailwind class whose sheet stays old",
+      "src/ui/button.tsx",
+      () => write("src/ui/button.tsx", 'export const Button = "bg-red-500";\n'),
+    ],
+    [
+      "P1, a linked package that Vite prepares",
+      "../../packages/team/dist",
+      () => append("../../packages/team/dist/index.js"),
+    ],
+    [
+      "P2, a package of a folder behind an alias",
+      "../../packages/alias/node_modules/dep",
+      () => append("../../packages/alias/node_modules/dep/index.js"),
+    ],
+    [
+      "P3, a new package that a script changes",
+      "node_modules/fresh",
+      async () => {
+        write("node_modules/fresh/index.js", "1");
+        await sleep(20);
+        append("node_modules/fresh/index.js");
+      },
+    ],
+    [
+      "P4, a package that no manifest names",
+      "../../node_modules/loose",
+      () => append("../../node_modules/loose/index.js"),
+    ],
+    [
+      "P5, the settings while Storybook starts",
+      ".storybook/main.ts",
+      () => append(".storybook/main.ts"),
+    ],
+    [
+      "N3, an ignored sheet of a linked package",
+      "../../packages/team/dist",
+      () => append("../../packages/team/dist/tokens.css"),
+    ],
+    [
+      "N4, a file that joins the list after an edit",
+      "src/generated/table.ts",
+      () => {
+        append("src/generated/table.ts");
+        report.files.push(...page("ui-button", "src/generated/table.ts"));
+      },
+    ],
+    [
+      "an edit and its undo",
+      "src/ui/button.tsx",
+      async () => {
+        const before = read("src/ui/button.tsx");
+        write("src/ui/button.tsx", "export const Button = 3;\n");
+        await sleep(20);
+        write("src/ui/button.tsx", before);
+      },
+    ],
+  ])("counts only after a restart: %s", async (_, file, edit) => {
+    const book = await openStarted();
+    await edit();
+    const refused = await ask(book, await markOf(book, "ui-button"));
+    expect(refused).toMatchObject({ ok: false, isStale: true });
+    expect(!refused.ok && refused.error).toContain(`${file} changed`);
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    await start();
+    await finish(book, "ui-button");
+    expect(await has(book, "ui-button")).toEqual(BOTH);
+  });
+
+  it("refuses a check too, and takes one back at any time", async () => {
+    const book = await openStarted();
+    await finish(book, "ui-button");
+    const [variation] = await keysOf(book, "ui-button");
+    if (!variation) throw new Error("The button has no variation.");
+    append(".storybook/decorators.ts");
+    const check = { type: "report-checks" as const, item: "ui-button" };
+    expect(
+      await ask(book, { ...check, results: [{ variation, issues: [] }] }),
+    ).toMatchObject({ ok: false, isStale: true });
+    const issues = [{ rule: "unchecked", text: "The code just changed." }];
+    expect(
+      await ask(book, { ...check, results: [{ variation, issues }] }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("changes nothing for an item that does not have the file", async () => {
+    const book = await openStarted();
+    append("src/ui/other.tsx");
+    append("src/ui/button.tsx");
+    append("design-kit.json");
+    write("src/ui/fresh.css", "");
+    write("notes.md", "");
+    await finish(book, "ui-tooltip");
+    expect(await has(book, "ui-tooltip")).toEqual(BOTH);
+  });
+
+  it("asks which run the reviewer looked at right before it saves", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    expect(await ask(book, mark, () => false)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/^Storybook started again/),
+    });
+    expect(await has(book, "ui-button")).toEqual(NONE);
+  });
+
+  it("waits for the page, and then counts every loaded file that nobody knows", async () => {
+    const book = await openStarted();
+    append("src/generated/table.ts");
+    const named = report.files;
+    const table = page("components-form", "src/generated/table.ts");
+    report = {
+      ...report,
+      files: [...page("other", "src/ui/other.tsx"), ...table],
+    };
+    const mark = await markOf(book, "ui-button");
+    expect(await ask(book, mark)).toMatchObject({ isStale: true });
+    const late = ask(book, mark);
+    await sleep(100);
+    report = { ...report, files: [...named, ...table] };
+    expect(await late).toMatchObject({ ok: true });
+  });
+});
+
+describe("a saved mark", () => {
+  it.each<[string, () => unknown]>([
+    [
+      "E1, a script that only the preview of Storybook imports",
+      () => append(".storybook/decorators.ts"),
+    ],
+    [
+      "E3 and B2, a sheet behind an index file",
+      () => append("src/ui/tooltip.css"),
+    ],
+    ["N1, a sheet of the theme", () => append("src/tokens.css")],
+    ["N2, a public file", () => append("public/logo.svg")],
+  ])("goes when another file changes: %s", async (_, edit) => {
+    const book = await openStarted();
+    await finish(book, "components-form");
+    expect(await has(book, "components-form")).toEqual(BOTH);
+    await edit();
+    expect(await has(book, "components-form")).toEqual(NONE);
+    await start();
+    expect(await has(book, "components-form")).toEqual(NONE);
+  });
+
+  it("goes when a package changed while no review ran (E2)", async () => {
+    const book = await openStarted();
+    await finish(book, "components-form");
+    await book.close();
+    const same = await openStarted();
+    expect(await has(same, "components-form")).toEqual(BOTH);
+    await same.close();
+    append("node_modules/react/index.js");
+    const next = await openStarted();
+    expect(await has(next, "components-form")).toEqual(NONE);
+  });
+
+  it("stays when another item opens, a file is new, or the review starts again (B1)", async () => {
+    const book = await openStarted();
+    await finish(book, "components-form");
+    report.files.push(...page("ui-tooltip", "src/generated/table.ts"));
+    component("components/late");
+    write("src/ui/late.css", "");
+    write("src/late.json", "{}");
+    const before = read("src/ui/index.ts");
+    write("src/ui/index.ts", `${before}export { Other } from "./other";\n`);
+    await finish(book, "ui-tooltip");
+    expect(await has(book, "components-form")).toEqual(BOTH);
+    await book.close();
+    report = { ...EMPTY_REPORT };
+    const next = await openStarted();
+    expect(await has(next, "components-form")).toEqual(BOTH);
+    expect(await has(next, "ui-tooltip")).toEqual(BOTH);
+  });
+
+  it("counts again after an undo and a restart, because it is about these files", async () => {
+    const book = await openStarted();
+    await finish(book, "components-form");
+    const before = read("src/tokens.css");
+    append("src/tokens.css");
+    expect(await has(book, "components-form")).toEqual(NONE);
+    write("src/tokens.css", before);
+    expect(await has(book, "components-form")).toEqual(BOTH);
+    expect(
+      await ask(book, await markOf(book, "components-form")),
+    ).toMatchObject({ isStale: true });
+  });
+
+  it("does not count without a list, and an approval stays", async () => {
+    const old = open({ isFollowing: false });
+    await finish(old, "ui-button");
+    await finish(old, "ui-tooltip");
+    await act(old, { type: "approve", item: "ui-tooltip" });
+    await old.close();
+    const book = await openStarted();
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    const { items } = await book.readState();
+    expect(items["ui-tooltip"]?.status).toBe("approved");
+  });
+
+  it("keeps the other marks when one is taken back", async () => {
+    const book = await openStarted();
+    await finish(book, "ui-button");
+    const [first, ...others] = await keysOf(book, "ui-button");
+    if (!first) throw new Error("The button has no variation.");
+    await act(book, {
+      ...{ type: "mark-variations", item: "ui-button", isApproved: false },
+      variations: [first],
+    });
+    const { items } = await book.readState();
+    expect(
+      items["ui-button"]?.variations
+        .filter(({ isApproved }) => isApproved)
+        .map(({ key }) => key),
+    ).toEqual(others);
+  });
+
+  it("shares its lists with other marks, and leaves no unused one", async () => {
+    const book = await openStarted();
+    await finish(book, "ui-button");
+    const first = saved();
+    await finish(book, "ui-tooltip");
+    // Both items have the same shared files, settings, public files and packages.
+    expect(saved().lists).toEqual(first.lists);
+    append("src/tokens.css");
+    await start();
+    await finish(book, "ui-button");
+    await finish(book, "ui-tooltip");
+    expect(Object.keys(saved().lists)).toHaveLength(
+      Object.keys(first.lists).length,
+    );
+    expect(saved().lists).not.toEqual(first.lists);
+  });
+});
+
+describe("Approve", () => {
+  it("moves a draft, and keeps the marks of an item that imports it", async () => {
+    const book = await openStarted();
+    await finish(book, "components-panel");
+    await finish(book, "ui-tooltip");
+    await finish(book, "draft-chip");
+    const result = await act(book, { type: "approve", item: "draft-chip" });
+    expect(result.item).toBe("ui-chip");
+    expect(read("src/components/panel.tsx")).toContain("../ui/chip");
+    expect(await has(book, "components-panel")).toEqual(BOTH);
+    expect(await has(book, "ui-tooltip")).toEqual(BOTH);
+    // Only the item with the moved file waits for the next start.
+    expect(
+      await ask(book, await markOf(book, "components-panel")),
+    ).toMatchObject({ ok: false, isStale: true });
+    expect(await ask(book, await markOf(book, "ui-tooltip"))).toMatchObject({
+      ok: true,
+    });
+    await start();
+    expect(await has(book, "components-panel")).toEqual(BOTH);
+  });
+
+  it("keeps every mark when it moves a file that .storybook imports", async () => {
+    write(".storybook/decorators.ts", 'import "../src/draft/chip";\n');
+    const book = await openStarted();
+    await finish(book, "ui-tooltip");
+    await finish(book, "draft-chip");
+    await act(book, { type: "approve", item: "draft-chip" });
+    expect(read(".storybook/decorators.ts")).toContain("../src/ui/chip");
+    expect(await has(book, "ui-tooltip")).toEqual(BOTH);
+    await start();
+    expect(await has(book, "ui-tooltip")).toEqual(BOTH);
+  });
+
+  it("needs no restart for the next item that uses none of its files", async () => {
+    component("draft/tag", "// tag");
+    report.files.push(...page("draft-tag", "src/draft/tag.tsx"));
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    await finish(book, "draft-tag");
+    await act(book, { type: "approve", item: "draft-chip" });
+    const next = await act(book, { type: "approve", item: "draft-tag" });
+    expect(next.item).toBe("ui-tag");
+  });
+
+  it("refuses an item that is stale before it moves anything", async () => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    const before = read("src/tokens.css");
+    append("src/tokens.css");
+    write("src/tokens.css", before);
+    const asked = { type: "approve" as const, item: "draft-chip" };
+    expect(await ask(book, asked)).toMatchObject({ ok: false, isStale: true });
+    expect(existsSync(at("src/draft/chip.tsx"))).toBe(true);
+  });
+
+  it("looks again right before the first file moves", async () => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    let isMoved = false;
+    beforeMove = () => append("node_modules/react/index.js");
+    duringChecks = () => (isMoved = true);
+    expect(
+      await ask(book, { type: "approve", item: "draft-chip" }),
+    ).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("node_modules/react changed after"),
+    });
+    expect(isMoved).toBe(false);
+    expect(existsSync(at("src/draft/chip.tsx"))).toBe(true);
+  });
+
+  it.each([
+    ["a package", "node_modules/react/index.js", "node_modules/react"],
+    ["a setting", "tsconfig.json", "tsconfig.json"],
+    ["a script of .storybook", ".storybook/decorators.ts", ""],
+    ["a public file", "public/logo.svg", "public/logo.svg"],
+    ["a new public file", "public/new.svg", "public/new.svg"],
+  ])("stops when %s changes during the checks (H4)", async (_, path, name) => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    duringChecks = () => write(path, "changed");
+    expect(
+      await ask(book, { type: "approve", item: "draft-chip" }),
+    ).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(
+        `${name || path} changed during the approval`,
+      ),
+    });
+    expect(existsSync(at("src/draft/chip.tsx"))).toBe(true);
+    expect(existsSync(at("design-approvals/ui-chip.json"))).toBe(false);
+  });
+
+  it("goes on when a file of no list changes during the checks", async () => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    duringChecks = () => {
+      append("src/ui/other.tsx");
+      append("src/ui/button.css");
+      write("src/ui/new.css", "");
+    };
+    await act(book, { type: "approve", item: "draft-chip" });
+  });
+
+  it("gives the marks back when somebody withdraws it in a fresh clone", async () => {
+    const book = await openStarted();
+    await finish(book, "ui-button");
+    await act(book, { type: "approve", item: "ui-button" });
+    await book.close();
+    rmSync(at(".design-kit"), { recursive: true });
+    const clone = await openStarted();
+    await act(clone, { type: "withdraw", item: "ui-button" });
+    expect(await has(clone, "ui-button")).toEqual({
+      ...{ marks: true, checks: false },
+    });
+    append("src/tokens.css");
+    expect(await has(clone, "ui-button")).toEqual(NONE);
+  });
+});

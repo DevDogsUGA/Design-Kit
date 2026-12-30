@@ -22,16 +22,17 @@ import {
   viteFinal,
 } from "../../src/addon/preset";
 import { isOwnFile } from "../../src/addon/preview-files";
+import { parseReport } from "../../src/review/preview-report";
 import {
   EDIT_EVENT,
   EDITS_PATH,
   PAGE_ATTRIBUTE,
+  PREVIEW_FILES_PATH,
 } from "../../src/review/frame-messages";
 import {
   isPageOrigin,
   REVIEW_ADDON,
   REVIEW_PROCESS_VARIABLE,
-  REVIEW_PROOF_PATH,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
@@ -52,6 +53,17 @@ beforeEach(() => vi.stubEnv("VITEST", ""));
 afterEach(() => {
   for (const server of servers.splice(0)) server.emit("close");
   vi.unstubAllEnvs();
+});
+/** What a browser or the review server sends. */
+const requestOf = (
+  url: string,
+  headers: Record<string, string | undefined> = {},
+  body?: string,
+): Parameters<Handler>[0] => ({
+  ...{ url, headers, method: body === undefined ? "GET" : "POST" },
+  async *[Symbol.asyncIterator]() {
+    if (body !== undefined) yield Buffer.from(body);
+  },
 });
 /** The HTTP server that Storybook gives to its middleware. */
 const servers: EventEmitter[] = [];
@@ -333,6 +345,7 @@ export function changeDetectionAdapter() {
       async function call(
         url: string,
         headers: Record<string, string | undefined> = {},
+        sent?: string,
       ) {
         const resHeaders = new Map<string, string>();
         let nextCalled = false;
@@ -343,7 +356,7 @@ export function changeDetectionAdapter() {
           resolveEnd = resolve;
         });
         handler(
-          { url, headers },
+          requestOf(url, headers, sent),
           {
             set statusCode(code: number) {
               status = code;
@@ -373,6 +386,29 @@ export function changeDetectionAdapter() {
       expect(initial.status).toBe(200);
       expect(initial.headers.get(REVIEW_TOKEN_HEADER)).toBe("tok-123");
       expect(JSON.parse(initial.body)).toEqual({ edits: [] });
+
+      // The review server asks which page has loaded which file.
+      const list = JSON.stringify({
+        story: "ui-button--default",
+        addresses: ["/button.css?t=1767139200000", "/gone.ts"],
+      });
+      writeFileSync(join(appDir, "button.css"), '@import "./base.css";');
+      writeFileSync(join(appDir, "base.css"), "");
+      writeFileSync(join(appDir, "other.ts"), "");
+      const json = { "content-type": "application/json" };
+      expect((await call(PREVIEW_FILES_PATH, {}, list)).status).toBe(415);
+      expect((await call(PREVIEW_FILES_PATH, json, "[]")).status).toBe(400);
+      expect((await call(PREVIEW_FILES_PATH, json, list)).status).toBe(200);
+      expect((await call("/other.ts")).nextCalled).toBe(true);
+      const answer = await call(PREVIEW_FILES_PATH);
+      const found = parseReport(JSON.parse(answer.body));
+      const named = ["ui-button--default"];
+      expect(found?.files).toEqual([
+        { file: join(appDir, "button.css"), stories: named },
+        { file: join(appDir, "base.css"), stories: named },
+        { file: join(appDir, "other.ts"), stories: null },
+      ]);
+      expect(found?.extensions).toContain(".tsx");
 
       // Own-header request is not noted; preview request is noted.
       expect(
@@ -512,7 +548,7 @@ export function changeDetectionAdapter() {
       const read = async (url: string): Promise<unknown> => {
         const body = new Promise<string>((end) =>
           handler?.(
-            { url, headers: {} },
+            requestOf(url),
             { statusCode: 0, setHeader() {}, end },
             () => end("null"),
           ),
@@ -521,7 +557,8 @@ export function changeDetectionAdapter() {
       };
       await previewHead("");
       expect(existsSync(own)).toBe(true);
-      expect(await read(REVIEW_PROOF_PATH)).toEqual({ ok: true, page: 0 });
+      const nothing = { files: [], events: [] };
+      expect(await read(PREVIEW_FILES_PATH)).toMatchObject(nothing);
       install("2.0.0");
       const asked = () =>
         log.mock.calls
@@ -530,9 +567,9 @@ export function changeDetectionAdapter() {
             /^Design-Kit restart: .*"kind":"package"/.test(line),
           );
       await vi.waitFor(() => expect(asked()).toHaveLength(1), 8000);
-      // Only the review server ends Storybook. Until then nothing counts.
+      // Only the review server ends Storybook, and it knows what counts.
       expect(exit).not.toHaveBeenCalled();
-      expect(await read(REVIEW_PROOF_PATH)).toMatchObject({ ok: false });
+      expect(await read(PREVIEW_FILES_PATH)).toMatchObject(nothing);
       expect(await previewHead("")).toContain(PAGE_ATTRIBUTE);
       expect(existsSync(own)).toBe(true);
     } finally {

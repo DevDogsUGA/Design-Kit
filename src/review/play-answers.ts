@@ -10,7 +10,7 @@ import {
   type VariationKey,
 } from "./contract";
 import { type Device, type DeviceSize, isThemed } from "./project";
-import type { Review, SavedReview } from "./rules";
+import { isAboutNow, type Review, type SavedReview } from "./rules";
 import { isRecord, own, readIssue } from "./values";
 
 const PLAY = "play";
@@ -115,7 +115,7 @@ export function saveAnswers(
     !item(test.item) ||
     checks.isThemed !== isThemed(facts) ||
     review(test.item).code !== test.code ||
-    checks.source !== own(facts.sources, test.item)?.source
+    !isAboutNow(facts, test.item, checks)
   )
     return saved;
   return {
