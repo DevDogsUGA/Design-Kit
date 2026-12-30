@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import type { Plugin } from "vite";
-import { REVIEW_FILES } from "../storybook/review-plugin";
+import { REVIEW_FILES } from "../storybook/review-settings";
 import type { CloudflareTools } from "./site-cloudflare";
 import type { SiteFrameOptions } from "./site-frame";
 import type { KeptWrites } from "./site-writes";

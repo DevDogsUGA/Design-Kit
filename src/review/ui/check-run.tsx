@@ -11,7 +11,7 @@ import {
 import type { ColorScheme } from "../../theme/types";
 import type { ReviewState, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
-import type { DeviceSize, ReviewProject } from "../project";
+import type { DeviceSize, ReviewProject, StorybookState } from "../project";
 import type { Act, Failure } from "./data";
 import { createReportQueue, type Report } from "./reports";
 import { findAfterMove } from "./status";
@@ -27,6 +27,8 @@ export interface Reports {
   report: (found: Report & { result: StoryResult }) => void;
   /** Files of the item changed, so what came just before says nothing. */
   takeBack: (item: Pick<ReviewItem, "id">) => void;
+  /** Storybook starts again, so the last results of all items say nothing. */
+  takeBackAll: () => void;
   /** Sends what waits. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
   failure: Failure | null;
@@ -39,6 +41,7 @@ export function useChecks(
   project: ReviewProject,
   act: Act,
   state: ReviewState | null,
+  storybook: StorybookState,
 ): { reports: Reports; checks: CheckRun; frames: ReactNode } {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [isAxeMissing, setAxeMissing] = useState(false);
@@ -60,12 +63,16 @@ export function useChecks(
       queue.add(found);
     },
     takeBack: ({ id }: Pick<ReviewItem, "id">) => queue.takeBack(id),
+    takeBackAll: () => queue.takeBackAll(),
     flush: () => queue.flush(),
   }));
-  const { frames, ...checks } = useCheckRun(project, state, actions, {
-    list: asked,
-    set: setAsked,
-  });
+  const { frames, ...checks } = useCheckRun(
+    project,
+    state,
+    storybook,
+    actions,
+    { list: asked, set: setAsked },
+  );
   return {
     reports: { ...actions, failure, isAxeMissing },
     ...{ checks, frames },
@@ -103,6 +110,7 @@ interface Running {
 function useCheckRun(
   { storybook, colorSchemes, devices, items }: ReviewProject,
   state: ReviewState | null,
+  { run: storybookRun, isStarting }: StorybookState,
   { report, takeBack }: Pick<Reports, "report" | "takeBack">,
   asked: {
     list: readonly Asked[];
@@ -187,12 +195,13 @@ function useCheckRun(
       done: running.total - running.left.length,
       total: running.total,
     },
-    // The files move during an approval. The run then loads its stories again.
-    frames: item && !state?.approving && (
+    // The files move during an approval, and Storybook can start again. The run
+    // then loads its stories again.
+    frames: item && !state?.approving && !isStarting && (
       <CheckFrames>
         {[...lanes].slice(0, LANES).map(([lane, variation]) => (
           <CheckLane
-            key={`${item.id} ${lane}`}
+            key={`${storybookRun} ${item.id} ${lane}`}
             storybook={storybook}
             theme={variation.theme}
             hasThemes={colorSchemes.length > 1}
@@ -202,7 +211,7 @@ function useCheckRun(
             variation={variation}
             onResult={(result) => {
               report({
-                ...{ item, variation: variation.key, result },
+                ...{ item, variation: variation.key, result, run: result.run },
                 isAsked: running?.asked.includes(variation.key),
               });
               settle(variation.key, false);

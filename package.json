@@ -33,9 +33,9 @@
       "types": "./dist/storybook-next-navigation.d.ts",
       "default": "./dist/storybook-next-navigation.js"
     },
-    "./storybook/review-frame": {
-      "types": "./dist/storybook-review-frame.d.ts",
-      "default": "./dist/storybook-review-frame.js"
+    "./storybook/preset": {
+      "types": "./dist/storybook-preset.d.ts",
+      "default": "./dist/storybook-preset.js"
     },
     "./prototype": {
       "types": "./dist/prototype.d.ts",

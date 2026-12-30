@@ -32,6 +32,13 @@ export function usePreviews(): { previews: Previews; show: Show } {
 }
 
 /**
+ * The previews of the Storybook that runs now. Those of an earlier run can still
+ * be in the list for a moment after a restart.
+ */
+export const previewsOf = (previews: Previews, run: number): Previews =>
+  new Map([...previews].filter(([, preview]) => preview.run === run));
+
+/**
  * "seen" when a page that opened for this code has rendered the variation. The
  * code also changes with the size of the device.
  */

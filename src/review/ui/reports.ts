@@ -1,4 +1,5 @@
 /** Sends what the previews found to the server, one request after the other. */
+import { WATCHER_WAIT_MS } from "../../storybook/review-settings";
 import {
   type CheckIssue,
   type ReviewState,
@@ -16,16 +17,40 @@ const GATHER_MS = 250;
 const AGAIN_MS = 5000;
 /** How long an edit can come after the page that it makes old. */
 const LATE_MS = 5000;
+/**
+ * How long the notice of a restart can come after a check or mark. Derived from
+ * the addon's wait limit plus edit latency and polling margin so both stay in sync.
+ */
+export const RESTART_LATE_MS = WATCHER_WAIT_MS + LATE_MS + 5_000;
 
 /** True when an edit that comes now can be about what this was sent for. */
 export const isLate = ({ at }: { at: number }): boolean =>
   Date.now() - at < LATE_MS;
+/** The same for a restart of Storybook that begins now. */
+const isBeforeRestart = ({ at }: { at: number }): boolean =>
+  Date.now() - at < RESTART_LATE_MS;
+
+/** Why the last pictures of an item, or of all items, can be of old code. */
+export type OldCode = { edit: string } | "restart";
+
+/** The marks that can be about the old code. */
+export const marksToTakeBack = <T extends { item: string; at: number }>(
+  marks: readonly T[],
+  because: OldCode,
+): T[] =>
+  marks.filter((mark) =>
+    because === "restart"
+      ? isBeforeRestart(mark)
+      : mark.item === because.edit && isLate(mark),
+  );
 
 /** What a preview found in one variation. */
 export interface Report {
   item: Pick<ReviewItem, "id" | "file">;
   variation: VariationKey;
   result: Pick<StoryResult, "code" | "issues">;
+  /** The run of Storybook of the preview. Null opens the check again. */
+  run: number | null;
   /** The reviewer ran the check, and did not only open the preview. */
   isAsked?: boolean;
 }
@@ -89,6 +114,8 @@ export interface ReportQueue {
    * they can be about old code.
    */
   takeBack: (item: string) => void;
+  /** Storybook starts again. The checks of its last results run again. */
+  takeBackAll: () => void;
   /** Sends everything now. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
   /** Takes the newest review. */
@@ -117,7 +144,7 @@ export function createReportQueue(
   /** Results that are not saved, until the variation has a new one. */
   const unsaved = new Map<string, Report & { runsAgain: boolean }>();
   /** Why. The checks can run again when the review is newer than this. */
-  let failure: (Failure & { revision: number }) | null = null;
+  let failure: (Failure & { revision: number; isQuiet: boolean }) | null = null;
   let pause: ReturnType<typeof setTimeout> | undefined;
   let recent: (Report & { at: number })[] = [];
 
@@ -152,7 +179,7 @@ export function createReportQueue(
       unsaved.set(nameOf(report), { ...report, runsAgain: true });
     if (reports.length > 0) handlers.onUnsaved(reports);
   }
-  /** Everything about the first item that waits. */
+  /** Everything about the first item that waits, from the same run. */
   function nextBatch(now: ReviewState) {
     for (const [name, report] of waiting)
       // The code changed since, and its previews load again.
@@ -164,8 +191,9 @@ export function createReportQueue(
           review,
           item: first.item.id,
           batch: [...waiting.values()].filter(
-            ({ item }) => item.id === first.item.id,
+            ({ item, run }) => item.id === first.item.id && run === first.run,
           ),
+          run: first.run,
         }
       : null;
   }
@@ -174,18 +202,21 @@ export function createReportQueue(
       take(undefined);
       const next = state && nextBatch(state);
       if (!next) return;
-      const { item, review, batch } = next;
+      const { item, review, batch, run } = next;
       for (const report of batch) waiting.delete(nameOf(report));
-      const outcome = await act({
-        type: "report-checks",
-        // The server wants the newest one. A result depends on the code only.
-        ...{ item, source: review.source },
-        results: batch.map(({ variation, result, isAsked }) => ({
-          variation,
-          issues: result.issues,
-          ...(isAsked && { isAsked }),
-        })),
-      });
+      const outcome = await act(
+        {
+          type: "report-checks",
+          // The server wants the newest one. A result depends on the code only.
+          ...{ item, source: review.source },
+          results: batch.map(({ variation, result, isAsked }) => ({
+            variation,
+            issues: result.issues,
+            ...(isAsked && { isAsked }),
+          })),
+        },
+        run ?? undefined,
+      );
       const now = outcome.state;
       if (!outcome.ok) {
         for (const report of batch) {
@@ -206,6 +237,8 @@ export function createReportQueue(
             error: outcome.error,
             ...(outcome.details !== undefined && { details: outcome.details }),
             revision: now?.revision ?? Infinity,
+            // The checks run again by themselves, so nobody has to act.
+            isQuiet: outcome.isFromOldPreview === true,
           };
           clearTimeout(pause);
           // A poll brings no state when nothing changed.
@@ -220,12 +253,13 @@ export function createReportQueue(
     timer = undefined;
     running ??= sendAll().then(() => {
       running = null;
-      handlers.onFailure(failure);
+      const shown = failure?.isQuiet ? null : failure;
+      handlers.onFailure(shown);
       for (const [name, report] of unsaved)
         if (report.runsAgain && state && isOther(state, report))
           unsaved.delete(name);
       const [first] = unsaved.values();
-      return failure ?? (first ? runsAgain(first) : null);
+      return shown ?? (first ? runsAgain(first) : null);
     });
     return running;
   }
@@ -236,21 +270,31 @@ export function createReportQueue(
     waiting.set(name, join(before, report));
     timer ??= setTimeout(() => void flush(), GATHER_MS);
   }
+  function openAgain({ at: _, ...report }: Report & { at: number }) {
+    const issues = [{ rule: UNCHECKED, text: "The code just changed." }];
+    const result = { ...report.result, issues };
+    // The reviewer asked for the check, and not for this.
+    add({ ...report, result, run: null, isAsked: false });
+  }
 
   return {
     add(report) {
-      recent = [...recent.filter(isLate), { ...report, at: Date.now() }];
+      recent = [
+        ...recent.filter(isBeforeRestart),
+        { ...report, at: Date.now() },
+      ];
       add(report);
     },
     takeBack(item) {
-      for (const { at, ...report } of recent) {
-        if (report.item.id !== item || !isLate({ at })) continue;
-        const issues = [{ rule: UNCHECKED, text: "The code just changed." }];
-        const result = { ...report.result, issues };
-        // The reviewer asked for the check, and not for this.
-        add({ ...report, result, isAsked: false });
-      }
+      for (const report of recent)
+        if (report.item.id === item && isLate(report)) openAgain(report);
       recent = recent.filter((report) => report.item.id !== item);
+    },
+    takeBackAll() {
+      const reports = recent.filter(isBeforeRestart);
+      recent = [];
+      reports.forEach(openAgain);
+      if (reports.length > 0) handlers.onUnsaved(reports);
     },
     flush,
     update: take,

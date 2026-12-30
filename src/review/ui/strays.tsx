@@ -19,14 +19,14 @@ import { CopyButton, type OnSent, SendFeedback } from "./feedback";
 
 /** Of the item's threads, or without an item of those that no item lists. */
 export function useLostDrafts(item: string | null): [DraftKey, Draft][] {
-  const drafts = useSyncExternalStore(watchDrafts, readDrafts);
+  const drafts = useSyncExternalStore(watchDrafts, readDrafts, readDrafts);
   const { state } = useStudio();
   return state ? lostDrafts(drafts, state, item) : [];
 }
 
 /** Of the comments on every page of the site. */
 export function useLostPageDrafts(): [DraftKey, Draft][] {
-  const drafts = useSyncExternalStore(watchDrafts, readDrafts);
+  const drafts = useSyncExternalStore(watchDrafts, readDrafts, readDrafts);
   const { state } = useStudio();
   return state ? lostPageDrafts(drafts, state) : [];
 }

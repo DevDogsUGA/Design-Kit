@@ -58,6 +58,8 @@ const builds: UserConfig[] = [
       vitest: "src/vitest/index.ts",
       // `design-kit review` starts it as a child process.
       "review-site-server": "src/review/site-server.ts",
+      // Storybook loads this addon only in Node.
+      "storybook-preset": "src/addon/preset.ts",
     },
     deps: {
       // The tools for agents. Only an `import()` reaches them, so they are in
@@ -98,20 +100,23 @@ const builds: UserConfig[] = [
       prototype: "src/prototype/index.ts",
     },
   },
-  {
-    // The script for preview frames. It bundles React Grab's element functions,
-    // so an app installs nothing extra.
+  // The scripts for preview frames. Storybook serves them as they are, so each one
+  // is a classic script without imports. `frame` holds React Grab's element
+  // functions, so an app installs nothing extra.
+  ...[
+    { name: "early", packages: [] },
+    { name: "frame", packages: ["react-grab", "bippy"] },
+  ].map(({ name, packages }): UserConfig => ({
     ...shared,
-    name: "review-frame",
+    name: `preview-${name}`,
     platform: "browser",
-    entry: {
-      "storybook-review-frame": "src/storybook/review-frame.ts",
-    },
-    deps: {
-      onlyBundle: ["react-grab", "bippy"],
-      onlyImport: declaredPackages,
-    },
-  },
+    format: "iife",
+    outDir: "dist/preview",
+    entry: { [name]: `src/addon/${name}.ts` },
+    dts: false,
+    minify: true,
+    deps: { onlyBundle: packages, alwaysBundle: [/./] },
+  })),
   {
     // The script for the app's own pages in the site preview. The child process
     // reads this file, so it has no imports.

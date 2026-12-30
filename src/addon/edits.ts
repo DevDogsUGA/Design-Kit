@@ -1,0 +1,532 @@
+/**
+ * Gives each preview the code of its time, and says which previews an edit makes
+ * old. It knows an edit from two places: the watcher of the builder, and the
+ * stamps of the files when a preview opens. The watcher can be seconds late, and
+ * the builder would then give the new preview the old code.
+ */
+import { readdirSync, statSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Edit } from "../review/frame-messages";
+import { WATCHER_WAIT_MS } from "../storybook/review-settings";
+import { createInstalledPackages } from "./installed";
+import {
+  fromRoot,
+  isScript,
+  pathKey,
+  pathOf,
+  type PreviewFiles,
+  readText,
+  stampOf,
+} from "./preview-files";
+import { type BuilderAnswer, createSettler, sourceIn } from "./settle";
+import { canTakeOver } from "./takeover";
+
+export { sourceIn };
+
+export type FileEvent = "add" | "change" | "unlink";
+
+const LOOK_MS = 25;
+/** The clock of a file system can be a little behind. */
+const CLOCK_MS = 100;
+const KEPT_EDITS = 500;
+const MAX_SCAN_FILES = 5000;
+const IGNORED_FOLDERS = new Set([
+  "node_modules",
+  ".git",
+  ".design-kit",
+  "design-approvals",
+  "storybook-static",
+  "dist",
+  "build",
+  ".next",
+  ".cache",
+]);
+
+export interface EditsOptions {
+  root: string;
+  files: PreviewFiles;
+  /** From `listExtensions`. */
+  extensions: () => readonly string[];
+  /** Pairs of draft and approved folders that are never takeover rivals. */
+  separateFolders?: readonly (readonly [string, string])[];
+  ask: (address: string) => Promise<BuilderAnswer>;
+  tell: (edit: Edit) => void;
+  /**
+   * Starts Storybook again. It may still return. After a package changed, the
+   * copy that the builder prepared of it must not be used again.
+   */
+  restart: (reason: string, because: "file" | "package") => void;
+  waitMs?: number;
+}
+
+export interface Edits {
+  /** The watcher of the builder reported a file. */
+  report: (event: FileEvent, path: string) => void;
+  /**
+   * Waits until a new preview gets the code of now, and returns its number. Null
+   * when Storybook has to start again first.
+   */
+  open: () => Promise<number | null>;
+  /** The edits after a number. Null when they are no longer known. */
+  since: (number: number) => Edit[] | null;
+  /**
+   * Starts Storybook again when a package that a preview can have was replaced.
+   * No watcher reports packages, so something has to call this now and then.
+   */
+  lookAtPackages: () => "same" | "waiting" | "restarting";
+}
+
+export function createEdits({
+  root,
+  files,
+  extensions,
+  separateFolders = [],
+  ask,
+  tell,
+  restart,
+  waitMs = WATCHER_WAIT_MS,
+}: EditsOptions): Edits {
+  /** The state of a file that the builder reported through its watcher. */
+  const known = new Map<
+    string,
+    { stamp: string | undefined; look: number; wasLoaded: boolean }
+  >();
+  /** Loaded files verified to match what the builder serves before any watcher report. */
+  const verified = new Set<string>();
+  /** Counts what the builder said, so a preview knows what came after it. */
+  let looks = 0;
+  /** The names in each watched folder, keyed by `pathKey`. */
+  const folders = new Map<string, ReadonlySet<string>>();
+  /** Ancestor package manifests for loaded files, keyed by `pathKey`. */
+  const packages = new Map<
+    string,
+    {
+      path: string;
+      stamp: string | undefined;
+      resolution: PackageResolution;
+      recheck: ReturnType<typeof setTimeout> | undefined;
+    }
+  >();
+  const edits: Edit[] = [];
+  let revision = 0;
+  let isRestarting = false;
+
+  const stat = (path: string) => statSync(path, { throwIfNoEntry: false });
+  function remember(file: string, wasLoaded: boolean) {
+    known.set(pathKey(file), {
+      stamp: stampOf(file),
+      look: (looks += 1),
+      wasLoaded,
+    });
+  }
+  function namesIn(folder: string): Set<string> {
+    try {
+      return new Set(readdirSync(folder));
+    } catch {
+      return new Set();
+    }
+  }
+  const pathsIn = (folder: string): string[] =>
+    [...namesIn(folder)].map((name) => pathOf(folder, name));
+
+  /** Recursively lists files under `dir`. Returns null when the limit is hit. */
+  function filesIn(dir: string): string[] | null {
+    const found: string[] = [];
+    const stack = [dir];
+    for (
+      let current = stack.pop();
+      current !== undefined;
+      current = stack.pop()
+    ) {
+      let entries;
+      try {
+        entries = readdirSync(current, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (IGNORED_FOLDERS.has(entry.name)) continue;
+        const full = pathOf(current, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.isFile()) {
+          found.push(full);
+          if (found.length > MAX_SCAN_FILES) return null;
+        }
+      }
+    }
+    return found;
+  }
+
+  function restartFor(reason: string, because: "file" | "package" = "file") {
+    if (isRestarting) return;
+    isRestarting = true;
+    settler.abortAll();
+    restart(reason, because);
+  }
+
+  const installed = createInstalledPackages({ root, waitMs });
+  installed.follow(pathOf(root));
+  function lookAtPackages() {
+    if (isRestarting) return "restarting";
+    const state = installed.look();
+    if (state.kind !== "changed") return state.kind;
+    restartFor(state.reason, "package");
+    return "restarting";
+  }
+
+  const settler = createSettler({
+    root,
+    files,
+    ask,
+    waitMs,
+    canBeOlder(file) {
+      const earliest = files.earliestAskedAt();
+      return earliest > 0 && (stat(file)?.ctimeMs ?? 0) >= earliest - CLOCK_MS;
+    },
+    isRestarting: () => isRestarting,
+    onRestart: restartFor,
+  });
+
+  function snapshotFolder(folder: string) {
+    const key = pathKey(folder);
+    if (!folders.has(key)) folders.set(key, namesIn(folder));
+  }
+
+  function snapshotPackages(file: string) {
+    const rootKey = pathKey(pathOf(root));
+    let dir = pathOf(dirname(file));
+    for (;;) {
+      const pkg = pathOf(dir, "package.json");
+      const pkgKey = pathKey(pkg);
+      if (!packages.has(pkgKey)) {
+        const stamp = stampOf(pkg);
+        packages.set(pkgKey, {
+          path: pkg,
+          stamp,
+          resolution: packageResolution(pkg),
+          recheck: undefined,
+        });
+        if (stamp !== undefined) installed.follow(dir);
+      }
+      if (pathKey(dir) === rootKey) break;
+      const parent = pathOf(dirname(dir));
+      if (pathKey(parent) === pathKey(dir)) break;
+      dir = parent;
+    }
+  }
+
+  function snapshotNear(file: string) {
+    const folder = pathOf(dirname(file));
+    snapshotFolder(folder);
+    snapshotFolder(pathOf(dirname(folder)));
+    for (const aliasDir of files.aliasFolders()) snapshotFolder(aliasDir);
+    snapshotPackages(file);
+  }
+
+  files.onNote((file, address) => {
+    snapshotNear(file);
+    settler.learn(address);
+  });
+
+  const takesOver = (file: string, others: readonly string[]) =>
+    others.some((other) =>
+      canTakeOver(fromRoot(root, file), fromRoot(root, other), extensions(), {
+        separateFolders,
+      }),
+    );
+
+  function isDependedPackageJson(file: string): boolean {
+    if (basename(file) !== "package.json") return false;
+    const loaded = files.all();
+    if (loaded.length === 0) return false;
+    const folderKey = pathKey(pathOf(dirname(file)));
+    const prefix = folderKey.endsWith("/") ? folderKey : `${folderKey}/`;
+    return (
+      loaded.some((one) => pathKey(one).startsWith(prefix)) ||
+      takesOver(file, loaded)
+    );
+  }
+
+  function packageStatus(
+    file: string,
+    canWait = true,
+  ): "same" | "pending" | "changed" {
+    const entry = packages.get(pathKey(file));
+    if (entry === undefined)
+      return isDependedPackageJson(file) ? "changed" : "same";
+    const stamp = stampOf(entry.path);
+    if (stamp === entry.stamp) return "same";
+    const resolution = packageResolution(entry.path);
+    if (
+      resolution.kind === entry.resolution.kind &&
+      resolution.value === entry.resolution.value
+    ) {
+      entry.stamp = stamp;
+      clearTimeout(entry.recheck);
+      entry.recheck = undefined;
+      return "same";
+    }
+    if (resolution.kind === "manifest" || !canWait) return "changed";
+    // A package manager or a file transaction can replace the manifest while
+    // it is open. Compare the replacement before deciding to restart.
+    entry.recheck ??= setTimeout(() => {
+      entry.recheck = undefined;
+      if (packageStatus(file, false) === "changed")
+        restartFor(`${fromRoot(root, file)} changed.`);
+    }, waitMs).unref();
+    return "pending";
+  }
+
+  async function waitForPackages() {
+    while (!isRestarting) {
+      let pending = false;
+      for (const { path } of packages.values()) {
+        const status = packageStatus(path);
+        if (status === "changed") {
+          restartFor(`${fromRoot(root, path)} changed.`);
+          return;
+        }
+        if (status === "pending") pending = true;
+      }
+      if (!pending && lookAtPackages() !== "waiting") return;
+      await sleep(LOOK_MS);
+    }
+  }
+
+  /** A new file or folder, which no preview has. */
+  function lookAtNew(path: string) {
+    const found = stat(path);
+    if (!found) return;
+    // The builder already chose between the files that were there before.
+    const candidates = found.isDirectory() ? filesIn(path) : [path];
+    if (candidates === null) {
+      restartFor(`${fromRoot(root, path)} can take over an import.`);
+      return;
+    }
+    for (const file of candidates) {
+      const fileStat = file === path ? found : stat(file);
+      if (!fileStat) continue;
+      const others = files
+        .all()
+        .filter((one) => files.firstAskedAt(one) < fileStat.ctimeMs + CLOCK_MS);
+      if (takesOver(file, others))
+        restartFor(`${fromRoot(root, file)} can take over an import.`);
+    }
+  }
+
+  function lookAtDeleted(file: string) {
+    // Then no import led to it.
+    if (!files.has(file)) return;
+    const stem = file.replace(/\.[^/]*$/, "");
+    const near = [dirname(file), dirname(dirname(file)), stem];
+    if (
+      takesOver(file, [...files.all(), ...near.flatMap(pathsIn)].filter(stat))
+    ) {
+      restartFor(`${fromRoot(root, file)} is gone.`);
+      return;
+    }
+    // Check the rest of the project for rivals in alias folders.
+    const scanned = filesIn(pathOf(root));
+    if (scanned === null || takesOver(file, scanned))
+      restartFor(`${fromRoot(root, file)} is gone.`);
+  }
+
+  /** Returns the names that are new since the last look. */
+  function compareFolder(folder: string): string[] {
+    const key = pathKey(folder);
+    const before = folders.get(key);
+    const now = namesIn(folder);
+    folders.set(key, now);
+    if (!before) {
+      const gone = files
+        .all()
+        .filter(
+          (file) => pathKey(pathOf(dirname(file))) === key && !stat(file),
+        );
+      for (const file of gone) lookAtDeleted(file);
+      const earliest = files.earliestAskedAt();
+      const fresh = pathsIn(folder).filter(
+        (path) =>
+          !files.has(path) &&
+          earliest > 0 &&
+          (stat(path)?.ctimeMs ?? 0) > earliest - CLOCK_MS,
+      );
+      for (const path of fresh) lookAtNew(path);
+      return [];
+    }
+    const added = [...now].filter((name) => !before.has(name));
+    for (const name of added)
+      if (!files.has(pathOf(folder, name))) lookAtNew(pathOf(folder, name));
+    for (const name of before)
+      if (!now.has(name)) lookAtDeleted(pathOf(folder, name));
+    return added.map((name) => pathOf(folder, name));
+  }
+
+  function announce(file: string) {
+    const addresses = files.addressesOf(file);
+    // Every script has an address of its own, so no preview has this one.
+    if (addresses.length === 0 && (isScript(file) || !files.isNamed(file)))
+      return;
+    revision += 1;
+    const edit: Edit = {
+      page: revision,
+      urls: addresses.length === 0 ? null : addresses,
+    };
+    edits.push(edit);
+    if (edits.length > KEPT_EDITS) edits.shift();
+    tell(edit);
+  }
+
+  function report(event: FileEvent, path: string) {
+    const file = pathOf(path);
+    if (isRestarting || file.includes("/node_modules/")) return;
+    const matched = files.match(file);
+    remember(file, matched.length > 0);
+    for (const one of matched)
+      if (pathKey(one) !== pathKey(file)) remember(one, true);
+    if (matched.length > 0) {
+      announce(file);
+      for (const one of matched) settler.start(one);
+    } else if (event !== "add") announce(file);
+    if (basename(file) === "package.json") {
+      if (packageStatus(file) === "changed")
+        restartFor(`${fromRoot(root, file)} changed.`);
+      return;
+    }
+    if (event === "change") return;
+    const folder = pathOf(dirname(file));
+    // The folder itself can be new too.
+    for (const one of [folder, pathOf(dirname(folder))])
+      if (folders.has(pathKey(one))) compareFolder(one);
+    if (folders.has(pathKey(folder))) return;
+    if (event === "unlink") lookAtDeleted(file);
+    else if (!files.has(file)) lookAtNew(file);
+  }
+
+  async function open(): Promise<number | null> {
+    await waitForPackages();
+    if (isRestarting) return null;
+    const start = Date.now();
+    const startLook = looks;
+    const waiting = new Map<string, string>();
+    /** Those of them that have other bytes than the builder last gave. */
+    const edited = new Set<string>();
+    const earliest = files.earliestAskedAt();
+    for (const file of files.all()) {
+      const key = pathKey(file);
+      const stamp = stampOf(file);
+      const last = known.get(key);
+      const baseline =
+        last === undefined ? files.firstStampOf(file) : last.stamp;
+      if (stamp !== baseline) {
+        if (settler.hasChangedBytes(file)) {
+          waiting.set(key, file);
+          edited.add(key);
+        }
+        continue;
+      }
+      if (!last?.wasLoaded && !verified.has(key)) {
+        const found = stat(file);
+        if (
+          earliest > 0 &&
+          found !== undefined &&
+          found.ctimeMs >= earliest - CLOCK_MS
+        ) {
+          if (await settler.verify(file)) verified.add(key);
+          else waiting.set(key, file);
+        } else {
+          verified.add(key);
+        }
+      }
+    }
+    const watched = new Map<string, string>();
+    for (const file of files.all()) {
+      const folder = pathOf(dirname(file));
+      const parent = pathOf(dirname(folder));
+      watched.set(pathKey(folder), folder);
+      watched.set(pathKey(parent), parent);
+    }
+    for (const aliasDir of files.aliasFolders()) {
+      watched.set(pathKey(aliasDir), aliasDir);
+    }
+    for (const folder of watched.values())
+      for (const path of compareFolder(folder))
+        // The builder has to look again for an import that led nowhere.
+        if (
+          extensions().some((one) => path.endsWith(one)) &&
+          !known.has(pathKey(path))
+        )
+          waiting.set(pathKey(path), path);
+    const isDone = (key: string, file: string) =>
+      (known.get(key)?.look ?? 0) > startLook ||
+      (stampOf(file) === undefined && !files.has(file)) ||
+      // The watcher can report two writes in a row once, before the last one.
+      (edited.has(key) && !settler.hasChangedBytes(file));
+    while (!isRestarting) {
+      for (const [key, file] of waiting)
+        if (isDone(key, file)) waiting.delete(key);
+      if (waiting.size === 0) break;
+      if (Date.now() - start > waitMs) {
+        const [file = ""] = waiting.values();
+        restartFor(`The watcher did not see ${fromRoot(root, file)}.`);
+      } else await sleep(LOOK_MS);
+    }
+    await settler.waitAll();
+    if (isRestarting) return null;
+    return revision;
+  }
+
+  return {
+    report,
+    open,
+    lookAtPackages,
+    since(number) {
+      const [first] = edits;
+      if (number < revision && (!first || first.page > number + 1)) return null;
+      return edits.filter(({ page }) => page > number);
+    },
+  };
+}
+
+type PackageResolution =
+  | { kind: "manifest"; value: string }
+  | { kind: "unavailable"; value: string | null };
+
+/** Fields a builder can use when it resolves a package import. */
+function packageResolution(file: string): PackageResolution {
+  const text = readText(file);
+  if (text === null) return { kind: "unavailable", value: null };
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value === "object" && value !== null && !Array.isArray(value))
+      return {
+        kind: "manifest",
+        value: JSON.stringify(
+          Object.entries(value)
+            .filter(([key]) =>
+              [
+                "name",
+                "imports",
+                "exports",
+                "main",
+                "module",
+                "browser",
+                "type",
+                "jsnext:main",
+                "jsnext",
+                // Vite reads these for an import in a style sheet.
+                "style",
+                "sass",
+                "less",
+              ].includes(key),
+            )
+            .sort(([a], [b]) => a.localeCompare(b)),
+        ),
+      };
+  } catch {
+    // The builder can report the invalid manifest after a restart.
+  }
+  return { kind: "unavailable", value: text };
+}

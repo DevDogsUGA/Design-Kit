@@ -8,8 +8,14 @@ import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
-import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
-import { isLate } from "./reports";
+import {
+  type Picked,
+  previewsOf,
+  type Previews,
+  settlePicks,
+  sightOf,
+} from "./previews";
+import { marksToTakeBack, type OldCode } from "./reports";
 import { isTyping } from "./shortcuts";
 import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
@@ -60,18 +66,20 @@ function keepOrAdd<T>(list: readonly [T, ...T[]], value: T): [T, ...T[]] {
 export function useVariationReview(
   view: View,
   state: ReviewState | null,
-  previews: Previews,
+  allPreviews: Previews,
   /** A panel can hide the previews. */
   cover: { isOn: boolean; close: () => void },
 ): {
   current: VariationReview | null;
   /**
-   * Takes back the marks that this page sent just now, because they can be about
-   * old code. The answer is false when there was nothing to take back.
+   * Takes back the marks that this page sent just before an edit of the item, or
+   * before a restart of Storybook, because they can be about old code. The
+   * answer has the items that lost a mark.
    */
-  takeBackMarks: (item: string) => Promise<boolean>;
+  takeBackMarks: (because: OldCode) => Promise<readonly string[]>;
 } {
-  const { project, links, act } = useStudio();
+  const { project, storybook, links, act } = useStudio();
+  const previews = previewsOf(allPreviews, storybook.run);
   const { run, isRunning, failure } = useAction();
   /** The item of the last action. Its error says nothing about another one. */
   const [marked, setMarked] = useState<string | null>(null);
@@ -146,23 +154,27 @@ export function useVariationReview(
   );
 
   const sent = useRef<{ item: string; key: VariationKey; at: number }[]>([]);
-  async function takeBackMarks(id: string) {
-    const late = sent.current.filter(
-      (mark) => mark.item === id && isLate(mark),
-    );
+  async function takeBackMarks(because: OldCode) {
+    const late = marksToTakeBack(sent.current, because);
     sent.current = sent.current.filter((mark) => !late.includes(mark));
-    const source = state?.items[id]?.source;
-    if (late.length === 0 || source === undefined) return false;
-    // Not the source of the mark. A mark of an older source would come back with
-    // that source, and this writes over it.
-    const outcome = await act({
-      type: "mark-variations",
-      item: id,
-      source,
-      variations: late.map(({ key }) => key),
-      isApproved: false,
-    });
-    return outcome.ok;
+    const taken: string[] = [];
+    for (const id of new Set(late.map((mark) => mark.item))) {
+      const source = state?.items[id]?.source;
+      if (source === undefined) continue;
+      // Not the source of the mark. A mark of an older source would come back
+      // with that source, and this writes over it.
+      const outcome = await act({
+        type: "mark-variations",
+        item: id,
+        source,
+        variations: late
+          .filter((mark) => mark.item === id)
+          .map(({ key }) => key),
+        isApproved: false,
+      });
+      if (outcome.ok) taken.push(id);
+    }
+    return taken;
   }
   async function mark(changing: readonly Variation[], isApproved: boolean) {
     const changed = changing.filter(
@@ -177,13 +189,17 @@ export function useVariationReview(
       sent.current.push(
         ...changed.map(({ key }) => ({ item: item.id, key, at: Date.now() })),
       );
-    return run({
-      type: "mark-variations",
-      item: item.id,
-      source: review.source,
-      variations: changed.map(({ key }) => key),
-      isApproved,
-    });
+    return run(
+      {
+        type: "mark-variations",
+        item: item.id,
+        source: review.source,
+        variations: changed.map(({ key }) => key),
+        isApproved,
+      },
+      // The previews that the reviewer saw are of this one.
+      storybook.run,
+    );
   }
   function next() {
     const group = nextGroup(variations, shown, size.current, flagged);

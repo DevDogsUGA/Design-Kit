@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   type ActionResult,
   type ApprovalPlan,
@@ -7,7 +15,12 @@ import {
   type StudioAction,
   type WithdrawalPlan,
 } from "../contract";
-import type { ReviewProject, StudioProject } from "../project";
+import {
+  type ReviewProject,
+  RUN_HEADER,
+  type StorybookState,
+  type StudioProject,
+} from "../project";
 
 export type Loaded<T> =
   | { status: "loading" }
@@ -17,6 +30,8 @@ export type Loaded<T> =
 /** Until the server answers once. */
 const PROJECT_MS = 2000;
 const REVIEW_MS = 2000;
+/** Short, because an old preview stays on the page until the answer. */
+const STORYBOOK_MS = 500;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -43,10 +58,11 @@ function errorIn(body: unknown, status: number): string {
 async function sendJson(
   path: string,
   content: unknown,
+  headers: Readonly<Record<string, string>> = {},
 ): Promise<{ status: number; body: unknown }> {
   const response = await fetch(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(content),
   });
   return { status: response.status, body: await response.json() };
@@ -140,6 +156,41 @@ export function useProject(state: ReviewState | null): {
   return { project, error };
 }
 
+/**
+ * Whether Storybook runs, and how often it started again. Null until the first
+ * answer. `run` has the number shown by the studio.
+ */
+export function useStorybook(): {
+  storybook: StorybookState | null;
+  run: RefObject<number | null>;
+} {
+  const [storybook, setStorybook] = useState<StorybookState | null>(null);
+  const run = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    run.current = storybook?.run ?? null;
+  }, [storybook]);
+  const load = useCallback(async (signal: AbortSignal) => {
+    try {
+      const next = await getJson(`${PRIVATE_FOLDER}/storybook`, signal);
+      if (!isStorybook(next)) return;
+      setStorybook((before) =>
+        before?.run === next.run && before.isStarting === next.isStarting
+          ? before
+          : next,
+      );
+    } catch {
+      // The other requests of the page show why the server does not answer.
+    }
+  }, []);
+  usePolling(load, STORYBOOK_MS);
+  return { storybook, run };
+}
+
+const isStorybook = (value: unknown): value is StorybookState =>
+  isRecord(value) &&
+  typeof value.run === "number" &&
+  typeof value.isStarting === "boolean";
+
 export interface Failure {
   error: string;
   /** Output of a failed command. */
@@ -154,9 +205,14 @@ export type Outcome =
       state?: ReviewState;
       /** As in `ActionResult`. */
       hasOtherPlan?: boolean;
+      /** As in `OldPreviewResult`. */
+      isFromOldPreview?: boolean;
     } & Failure);
 
-export type Act = (action: StudioAction) => Promise<Outcome>;
+export type Act = (
+  action: StudioAction,
+  previewRun?: number,
+) => Promise<Outcome>;
 
 function isState(value: unknown): value is ReviewState {
   return (
@@ -168,14 +224,21 @@ function isState(value: unknown): value is ReviewState {
   );
 }
 
-async function post(action: StudioAction): Promise<{
+async function post(
+  action: StudioAction,
+  run: number | null,
+): Promise<{
   outcome: Outcome;
   state: ReviewState | null;
 }> {
   let body: unknown;
   let status: number;
   try {
-    ({ status, body } = await sendJson(`${PRIVATE_FOLDER}/review`, action));
+    ({ status, body } = await sendJson(
+      `${PRIVATE_FOLDER}/review`,
+      action,
+      run === null ? {} : { [RUN_HEADER]: String(run) },
+    ));
   } catch (error) {
     return { outcome: { ok: false, error: messageOf(error) }, state: null };
   }
@@ -197,9 +260,26 @@ async function post(action: StudioAction): Promise<{
         body.hasOtherPlan === true && {
           hasOtherPlan: true,
         }),
+      ...(isRecord(body) &&
+        body.isFromOldPreview === true && { isFromOldPreview: true }),
       ...(state && { state }),
     },
     state,
+  };
+}
+
+/** Runs actions in order, stamping each with the Storybook run at call time. */
+export function createActionQueue<T>(
+  readRun: () => number | null,
+  send: (action: StudioAction, run: number | null) => Promise<T>,
+): (action: StudioAction, previewRun?: number) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return (action, previewRun) => {
+    const atRun = previewRun ?? readRun();
+    const answer = last.then(() => send(action, atRun));
+    // An approval can take a minute, so nothing waits for it.
+    if (action.type !== "approve") last = answer;
+    return answer;
   };
 }
 
@@ -207,7 +287,7 @@ async function post(action: StudioAction): Promise<{
  * The server's review. The page keeps no other copy. An action returns the new
  * state, and the page takes it at once.
  */
-export function useReview(): {
+export function useReview(run: RefObject<number | null>): {
   state: ReviewState | null;
   error: string | null;
   act: Act;
@@ -218,7 +298,10 @@ export function useReview(): {
   /** Counts finished actions. */
   const finished = useRef(0);
   /** Two quick actions must reach the server in their order. */
-  const last = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueue = useMemo(
+    () => createActionQueue(() => run.current, post),
+    [run],
+  );
   const take = useCallback((next: ReviewState) => {
     revision.current = next.revision;
     setState(next);
@@ -241,28 +324,32 @@ export function useReview(): {
   );
   const refresh = usePolling(load, REVIEW_MS);
   const act = useCallback<Act>(
-    async (action) => {
-      const answer = last.current.then(() => post(action));
-      // An approval can take a minute, so nothing waits for it.
-      if (action.type !== "approve") last.current = answer;
-      const { outcome, state: next } = await answer;
+    async (action, previewRun) => {
+      const { outcome, state: next } = await enqueue(action, previewRun);
       finished.current += 1;
       // Of two actions at once, the older state can arrive last.
       if (next && next.revision >= (revision.current ?? 0)) take(next);
       else refresh();
       return outcome;
     },
-    [take, refresh],
+    [take, refresh, enqueue],
   );
   return { state, error, act };
 }
 
-/** Prop types of a component, as Storybook reads them from the source. */
-export function useProps(componentId: string | null): Loaded<unknown> {
+/**
+ * Prop types of a component, as Storybook reads them from the source. The server
+ * answers after a restart that runs. A new run asks again, because another file
+ * can have the component now.
+ */
+export function useProps(
+  componentId: string | null,
+  run: number,
+): Loaded<unknown> {
   const { result } = useAnswer(
     componentId === null
       ? null
-      : `${PRIVATE_FOLDER}/props?id=${encodeURIComponent(componentId)}`,
+      : `${PRIVATE_FOLDER}/props?id=${encodeURIComponent(componentId)}&run=${run}`,
   );
   return result.status === "ready"
     ? {

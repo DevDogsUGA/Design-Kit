@@ -391,14 +391,40 @@ describe("Storybook", () => {
   });
 
   it("needs the plugin filter only in a vinext project", async () => {
-    write(".storybook/main.ts", "export default {};\n");
+    write(
+      ".storybook/main.ts",
+      'export default { addons: ["@devdogsuga/design-kit/storybook/preset"] };\n',
+    );
     expect((await doctor()).diagnostics).toEqual([]);
     writeConfig({ framework: "vinext" });
     expect(await onlyDiagnostic()).toEqual(error("storybook.vinext-filter"));
     write(
       ".storybook/main.ts",
-      "export default { viteFinal: createStorybookViteConfig() };\n",
+      'export default { addons: ["@devdogsuga/design-kit/storybook/preset"], viteFinal: createStorybookViteConfig() };\n',
     );
+    expect((await doctor()).diagnostics).toEqual([]);
+  });
+
+  it("names the addon that a Storybook config without createStorybookMain needs", async () => {
+    write(".storybook/main.ts", "export default { addons: [] };\n");
+    expect(await onlyDiagnostic()).toEqual(warning("storybook.addon"));
+    const own = (addons: string) =>
+      write(
+        ".storybook/main.ts",
+        `export default { addons: [${addons}], viteFinal: createStorybookViteConfig() };\n`,
+      );
+    own("");
+    const found = await onlyDiagnostic();
+    expect(found).toEqual(warning("storybook.addon"));
+    expect(found).toMatchObject({
+      file: ".storybook/main.ts",
+      message: expect.stringContaining(
+        'Add "@devdogsuga/design-kit/storybook/preset" to addons',
+      ),
+    });
+    own('"@devdogsuga/design-kit/storybook/preset"');
+    expect((await doctor()).diagnostics).toEqual([]);
+    write(".storybook/main.ts", "export default createStorybookMain();\n");
     expect((await doctor()).diagnostics).toEqual([]);
   });
 

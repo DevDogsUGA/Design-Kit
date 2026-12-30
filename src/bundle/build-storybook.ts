@@ -1,7 +1,10 @@
 /** Runs the app's own `storybook build` for a bundle. */
 import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { stopTree } from "../review/child-server";
-import { BUNDLE_ORIGIN_VARIABLE } from "../storybook/review-plugin";
+import { fixScripts } from "../storybook/frame-addresses";
+import { BUNDLE_ORIGIN_VARIABLE } from "../storybook/review-settings";
 
 const OUTPUT_LINES = 30;
 
@@ -70,7 +73,11 @@ export async function buildStorybook({
   try {
     const output = await exited;
     if (signal.aborted) return { kind: "stopped" };
-    return status === 0 ? { kind: "built" } : { kind: "failed", output };
+    if (status !== 0) return { kind: "failed", output };
+    // No hook of Storybook gets the finished page.
+    const page = join(folder, "iframe.html");
+    writeFileSync(page, fixScripts(readFileSync(page, "utf8")));
+    return { kind: "built" };
   } finally {
     signal.removeEventListener("abort", stop);
   }

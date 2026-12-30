@@ -14,7 +14,7 @@ import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { readSettings } from "../../src/review/settings";
-import { REVIEW_PROPS_PATH } from "../../src/storybook/review-plugin";
+import { REVIEW_PROPS_PATH } from "../../src/storybook/review-settings";
 
 const index = {
   entries: {
@@ -160,7 +160,7 @@ describe("the review server", () => {
       for (const path of [
         ...["project", "review", "review/approval", "review/withdrawal"],
         "props",
-        ...["settings", "settings/reopened", "site"],
+        ...["settings", "settings/reopened", "site", "storybook"],
       ]) {
         const closed = await get(`/_design-kit/${path}`, headers);
         expect(closed.status).toBe(401);
@@ -292,6 +292,88 @@ describe("the review server", () => {
       error: 'There is no item "x".',
       state: { reviewer: "Ada" },
     });
+  });
+  it("counts nothing from a preview of the Storybook before a restart", async () => {
+    const state = async () => {
+      const response = await get("/_design-kit/review");
+      return (await response.json()) as ReviewState;
+    };
+    const run = async () => (await get("/_design-kit/storybook")).json();
+    const about = async () => ({
+      item: "ui-button",
+      source: (await state()).items["ui-button"]?.source,
+    });
+    const mark = {
+      type: "mark-variations",
+      variations: ["default/phone/dark"],
+    };
+    const seen = [
+      { ...mark, ...(await about()), isApproved: true },
+      {
+        ...{ type: "report-checks", ...(await about()) },
+        results: [{ variation: "default/phone/dark", issues: [] }],
+      },
+      { type: "approve", ...(await about()), plan: "x" },
+    ];
+    const send = (action: unknown, run: string) =>
+      post(action, { "x-design-kit-run": run });
+    expect(await run()).toEqual({ run: 0, isStarting: false });
+    expect((await send(seen[0], "0")).status).toBe(200);
+
+    const { storybook: address } = (await (
+      await get("/_design-kit/project")
+    ).json()) as { storybook: string };
+    server.restartStorybook();
+    expect(await run()).toEqual({ run: 1, isStarting: true });
+    // While Storybook starts again, actions that depend on previews are refused
+    // for the new run and without the header; taking back checks or marks stays allowed.
+    const headerSets: Record<string, string>[] = [
+      { "x-design-kit-run": "1" },
+      {},
+    ];
+    for (const action of seen) {
+      for (const headers of headerSets) {
+        const refused = await post(action, headers);
+        expect(refused.status).toBe(200);
+        expect(await refused.json()).toEqual({
+          ok: false,
+          error: expect.stringMatching(/^Storybook started again/),
+          isFromOldPreview: true,
+        });
+      }
+    }
+    const takeBackCheck = {
+      type: "report-checks",
+      ...(await about()),
+      results: [
+        {
+          variation: "default/phone/dark",
+          issues: [{ rule: "unchecked", text: "The code just changed." }],
+        },
+      ],
+    };
+    expect(await (await send(takeBackCheck, "1")).json()).toMatchObject({
+      ok: true,
+    });
+    for (const isRunning of [false, true]) {
+      if (isRunning) server.setStorybook(address);
+      for (const action of seen) {
+        const refused = await send(action, "0");
+        expect(refused.status).toBe(200);
+        expect(await refused.json()).toEqual({
+          ok: false,
+          error: expect.stringMatching(/^Storybook started again/),
+          isFromOldPreview: true,
+        });
+      }
+      // The rest of the review goes on. Taking back is always safe.
+      expect((await state()).items["ui-button"]).toBeDefined();
+      const back = { ...mark, ...(await about()), isApproved: false };
+      expect((await send(back, "0")).status).toBe(200);
+    }
+    expect(await run()).toEqual({ run: 1, isStarting: false });
+    const again = { ...mark, ...(await about()), isApproved: true };
+    expect((await send(again, "1")).status).toBe(200);
   });
   it("refuses an action from another page or without the cookie", async () => {
     const action = { type: "send-feedback", comments: [], changes: [] };

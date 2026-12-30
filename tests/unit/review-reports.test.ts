@@ -9,7 +9,11 @@ import {
 } from "../../src/review/contract";
 import { mergeDevices } from "../../src/review/project";
 import type { Outcome } from "../../src/review/ui/data";
-import { createReportQueue, issuesOf } from "../../src/review/ui/reports";
+import {
+  createReportQueue,
+  issuesOf,
+  marksToTakeBack,
+} from "../../src/review/ui/reports";
 import type { ColorScheme } from "../../src/theme/types";
 
 const phone = "plain/phone/light";
@@ -25,6 +29,8 @@ function start() {
   let revision = 0;
   let approving: ReviewState["approving"] = null;
   let isReachable = true;
+  let isOldPreview = false;
+  let storybookRun = 0;
   const saved = new Map<VariationKey, CheckIssue[]>();
   const sourceNow = () => `${code} ${decision}`;
   const state = (): ReviewState => ({
@@ -54,6 +60,7 @@ function start() {
     problems: [],
   });
   const requests: {
+    run: number | undefined;
     results: [VariationKey, ...string[]][];
     asked: VariationKey[];
     answer: () => void;
@@ -61,10 +68,11 @@ function start() {
   const failures: (string | null)[] = [];
   const again: VariationKey[] = [];
   let refusal: string | null = null;
-  function act(action: StudioAction): Promise<Outcome> {
+  function act(action: StudioAction, run?: number): Promise<Outcome> {
     if (action.type !== "report-checks") throw new Error(action.type);
     return new Promise((done) => {
       requests.push({
+        run,
         results: action.results.map(({ variation, issues }) => [
           variation,
           ...issues.map(({ rule }) => rule),
@@ -75,6 +83,11 @@ function start() {
         answer() {
           if (!isReachable) {
             done({ ok: false, error: "No answer." });
+            return;
+          }
+          if (isOldPreview) {
+            const error = "Storybook started again.";
+            done({ ok: false, error, isFromOldPreview: true });
             return;
           }
           revision += 1;
@@ -109,11 +122,11 @@ function start() {
   read();
   const item = { id: "tag", file: "tag.stories.tsx" };
   const add = (issues: CheckIssue[], variation: VariationKey = phone) =>
-    queue.add({ item, variation, result: { code, issues } });
+    queue.add({ item, variation, run: storybookRun, result: { code, issues } });
   /** The reviewer runs the check of the phone again. */
   const rerun = (issues: CheckIssue[]) =>
     queue.add({
-      ...{ item, variation: phone, isAsked: true },
+      ...{ item, variation: phone, isAsked: true, run: storybookRun },
       result: { code, issues },
     });
   return {
@@ -149,6 +162,10 @@ function start() {
     change: () => (revision += 1),
     refuse: (error: string | null) => (refusal = error),
     connect: (isOn: boolean) => (isReachable = isOn),
+    /** Storybook has started again, and the page does not know it yet. */
+    restart: (isOld: boolean) => (isOldPreview = isOld),
+    /** The next results come from the previews of another Storybook. */
+    openNext: () => (storybookRun += 1),
   };
 }
 
@@ -406,6 +423,107 @@ describe("the queue of check results", () => {
     page.queue.takeBack("tag");
     await vi.advanceTimersByTimeAsync(300);
     expect(page.requests).toHaveLength(3);
+  });
+  it("runs the checks again whose results came just before a restart", async () => {
+    const page = start();
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(12_000);
+    await page.report([contrast], desktop);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(12_000);
+    page.queue.takeBackAll();
+    page.queue.takeBackAll();
+    expect(page.again).toEqual([desktop]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.requests).toHaveLength(3);
+    expect(page.rulesOf(desktop)).toEqual([UNCHECKED]);
+    expect(page.rulesOf(phone)).toEqual([]);
+  });
+  it("takes back a check reported before a 12-second watcher wait and restart", async () => {
+    const page = start();
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(16_000);
+    page.queue.takeBackAll();
+    expect(page.again).toEqual([phone]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
+  });
+  it("says nothing when a check came from a preview before a restart", async () => {
+    const page = start();
+    page.restart(true);
+    await page.report([]);
+    await page.answer();
+    expect(page.failures).toEqual([null]);
+    // No approval can count on this check.
+    expect((await page.queue.flush())?.error).toContain("runs again");
+    page.restart(false);
+    page.queue.takeBackAll();
+    expect(page.again).toEqual([phone]);
+    await vi.advanceTimersByTimeAsync(300);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
+  });
+  it("sends each result with the run of its own preview", async () => {
+    const page = start();
+    await page.report([]);
+    await page.report([], desktop);
+    page.openNext();
+    page.add([], "plain/tablet/light");
+    // Storybook has started again before the first answer.
+    await page.answer();
+    await page.answer();
+    await page.answer();
+    expect(page.requests.map(({ run }) => run)).toEqual([0, 0, 1]);
+    page.queue.takeBackAll();
+    await vi.advanceTimersByTimeAsync(300);
+    // Opening a check again is about no preview.
+    expect(page.requests.at(-1)?.run).toBeUndefined();
+    expect(page.requests).toHaveLength(4);
+  });
+  it("runs such a check again when the page saw the restart before", async () => {
+    const page = start();
+    page.restart(true);
+    page.queue.takeBackAll();
+    await page.report([]);
+    await page.answer();
+    page.restart(false);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(page.again).toEqual([phone]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
+  });
+});
+
+describe("the approvals of variations that can be about old code", () => {
+  const ago = (item: string, seconds: number) => ({
+    ...{ item, seconds },
+    at: Date.now() - seconds * 1000,
+  });
+  const secondsOf = (because: Parameters<typeof marksToTakeBack>[1]) =>
+    marksToTakeBack(
+      [
+        ago("tag", 1),
+        ago("tag", 10),
+        ago("chip", 2),
+        ago("chip", 16),
+        ago("chip", 25),
+      ],
+      because,
+    ).map(({ item, seconds }) => `${item} ${seconds}`);
+  it("are the newest ones of the edited item", () => {
+    expect(secondsOf({ edit: "tag" })).toEqual(["tag 1"]);
+  });
+  it("are older ones too, of every item, when Storybook starts again", () => {
+    expect(secondsOf("restart")).toEqual([
+      "tag 1",
+      "tag 10",
+      "chip 2",
+      "chip 16",
+    ]);
   });
 });
 

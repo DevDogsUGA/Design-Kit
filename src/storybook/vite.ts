@@ -1,11 +1,15 @@
 import type { InlineConfig, Plugin, PluginOption } from "vite";
-import {
-  BUNDLE_ORIGIN_VARIABLE,
-  bundleFramePlugin,
-  bundleScriptsPlugin,
-  REVIEW_ORIGIN_VARIABLE,
-  reviewFramePlugin,
-} from "./review-plugin";
+import { REVIEW_FILES, REVIEW_ORIGIN_VARIABLE } from "./review-settings";
+
+/**
+ * Vite finds these only when a story asks for them. It then replaces its files,
+ * and a preview that is loading fails.
+ */
+const LATE_ENTRIES = [
+  "@devdogsuga/design-kit/storybook",
+  "@devdogsuga/design-kit/storybook/next-link",
+  "@devdogsuga/design-kit/storybook/next-navigation",
+];
 
 export interface FilterPluginsOptions {
   /** More plugin names to remove. A string must match the whole name. */
@@ -60,15 +64,46 @@ export function createStorybookViteConfig(
       ? { resolve: { tsconfigPaths: true, ...config.resolve } }
       : {};
     if (options.alias) plugins.push(aliasPlugin(options.alias));
-    const reviewOrigin = process.env[REVIEW_ORIGIN_VARIABLE];
-    // Story tests can start from the studio's Storybook, and they need its
-    // stories without the script.
-    if (reviewOrigin && !process.env.VITEST)
-      plugins.push(reviewFramePlugin(reviewOrigin));
-    const bundleOrigin = process.env[BUNDLE_ORIGIN_VARIABLE];
-    if (bundleOrigin && !process.env.VITEST)
-      plugins.push(bundleFramePlugin(bundleOrigin), bundleScriptsPlugin());
-    return { ...config, ...resolve, plugins };
+    // Story tests can start from the studio's Storybook.
+    const isReview =
+      Boolean(process.env[REVIEW_ORIGIN_VARIABLE]) && !process.env.VITEST;
+    return {
+      ...config,
+      ...resolve,
+      ...(isReview && reviewSettings(config)),
+      plugins,
+    };
+  };
+}
+
+/** Vite's settings for the Storybook of `design-kit review`. */
+function reviewSettings({
+  optimizeDeps,
+  server,
+}: InlineConfig): Pick<InlineConfig, "cacheDir" | "optimizeDeps" | "server"> {
+  const watch = server?.watch;
+  const ignored = watch?.ignored ?? [];
+  return {
+    // The app's own Storybook can run at the same time. The two have different
+    // dependencies, and in one cache folder each would delete the other's files.
+    cacheDir: "node_modules/.cache/design-kit-review",
+    optimizeDeps: {
+      ...optimizeDeps,
+      include: [...(optimizeDeps?.include ?? []), ...LATE_ENTRIES],
+    },
+    // Null turns the watcher off.
+    ...(watch !== null && {
+      server: {
+        ...server,
+        watch: {
+          ...watch,
+          ignored: [
+            ...(Array.isArray(ignored) ? ignored : [ignored]),
+            ...REVIEW_FILES,
+          ],
+        },
+      },
+    }),
   };
 }
 

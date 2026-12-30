@@ -75,6 +75,7 @@ import { fileAt } from "../review/repository";
 import type { ItemSources } from "../review/sources";
 import { readStorySources } from "../review/story-files";
 import { hasLinkedState } from "../review/studio-file";
+import { REVIEW_ADDON } from "../storybook/review-settings";
 import { describeMissingDarkTheme } from "../theme/contrast";
 import { findDarkSwitch, parseTheme } from "../theme/parse";
 import type { DarkSwitch } from "../theme/types";
@@ -336,21 +337,26 @@ function checkStorybookFiles(
   config: DesignKitConfig,
   diagnostics: Diagnostic[],
 ): void {
-  if (config.framework === "vinext") {
-    const main = findConfigFile(appDir, ".storybook/main");
-    const text = main === null ? null : readText(join(appDir, main));
-    if (
-      !text ||
-      !/\b(createStorybookMain|createStorybookViteConfig)\b/.test(text)
-    ) {
-      diagnostics.push({
-        id: "storybook.vinext-filter",
-        severity: "error",
-        message:
-          "Storybook cannot build with the vinext plugins. Use createStorybookMain or createStorybookViteConfig from @devdogsuga/design-kit/storybook.",
-        file: main ?? ".storybook/main.ts",
-      });
-    }
+  const main = findConfigFile(appDir, ".storybook/main");
+  const mainText = (main !== null && readText(join(appDir, main))) || "";
+  const hasMain = /\bcreateStorybookMain\b/.test(mainText);
+  const hasViteConfig = /\bcreateStorybookViteConfig\b/.test(mainText);
+  if (config.framework === "vinext" && !hasMain && !hasViteConfig) {
+    diagnostics.push({
+      id: "storybook.vinext-filter",
+      severity: "error",
+      message:
+        "Storybook cannot build with the vinext plugins. Use createStorybookMain or createStorybookViteConfig from @devdogsuga/design-kit/storybook.",
+      file: main ?? ".storybook/main.ts",
+    });
+  }
+  if (!hasMain && !mainText.includes(REVIEW_ADDON)) {
+    diagnostics.push({
+      id: "storybook.addon",
+      severity: "warning",
+      message: `The previews of design-kit review and design-kit bundle do not work. Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
+      file: main ?? ".storybook/main.ts",
+    });
   }
 
   const manager = findConfigFile(appDir, ".storybook/manager");

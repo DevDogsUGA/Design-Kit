@@ -175,7 +175,24 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  /** True from a change that starts Storybook again until its next preview. */
+  let isRestartWanted = false;
+  page.on("pageerror", (error) => {
+    // Storybook ends while its old preview reads the list of stories. The studio
+    // opens that preview again.
+    const isOldPreview =
+      error.message === "Failed to fetch" &&
+      error.stack?.includes("getStoryIndexFromServer");
+    // Or the old preview has just loaded, and its Vite client finds no server.
+    const isOldClient =
+      isRestartWanted &&
+      error.message.startsWith("WebSocket closed without opened") &&
+      error.stack?.includes("/@vite/client");
+    if (!isOldPreview && !isOldClient)
+      errors.push(
+        `${new Date().toISOString()} ${error.message} ${error.stack ?? ""}`,
+      );
+  });
   page.on("response", async (response) => {
     if (response.status() < 400 || !response.url().startsWith(origin)) return;
     errors.push(`${response.status()} ${response.url()}`);
@@ -1351,6 +1368,68 @@ try {
   );
   await page.setViewportSize({ width: 1500, height: 900 });
 
+  // ---- A file that takes over an import, so Storybook starts again
+
+  await open("/library/comments-board");
+  await setInspect(true);
+  await preview.getByRole("button", { name: /Clicked/ }).click();
+  await field.fill("Not saved yet");
+  const countBefore = (await readComments()).length;
+  const notice = page.locator(".frame .preview.waiting");
+  const oneBadge = preview.locator(".list strong").first();
+  const readProps = async () => {
+    // The answer waits for the next Storybook.
+    const answer = await context.request.get(
+      `${origin}/_design-kit/props?id=comments-row`,
+    );
+    return answer.ok() ? Object.keys((await answer.json()).argTypes) : [];
+  };
+  const taking = join(app, folder, "badge.js");
+  const texts = [await oneBadge.innerText()];
+  const notices = [];
+  const propsThen = [];
+  for (const isAdded of [true, false]) {
+    isRestartWanted = true;
+    if (isAdded)
+      // Vite looks for ".js" before ".tsx".
+      writeFileSync(
+        taking,
+        `import { createElement } from "react";
+export const Badge = () => createElement("strong", null, "Taken over");
+`,
+      );
+    else rmSync(taking);
+    await notice.waitFor({ timeout: 20_000 });
+    notices.push(await notice.innerText());
+    if (shots && isAdded)
+      await page.screenshot({ path: join(shots, "restart.png") });
+    propsThen.push((await readProps()).join());
+    await settled();
+    texts.push(await oneBadge.innerText());
+    isRestartWanted = false;
+  }
+  check(
+    "The previews say that Storybook starts again, and then open by themselves",
+    notices.length === 2 &&
+      notices.every((text) => text.startsWith("Storybook starts again,")) &&
+      texts.join() === "One badge,Taken over,One badge",
+    texts.join(),
+  );
+  await box.waitFor();
+  check(
+    "The comments and an unsaved one stay during a restart",
+    (await field.inputValue()) === "Not saved yet" &&
+      (await readComments()).length === countBefore,
+  );
+  check(
+    "The prop types wait for the restart and show no error",
+    propsThen.every((names) => names === "name") &&
+      (await page.locator(".propEditor").count()) === 1 &&
+      (await page.locator(".details [role=alert]").count()) === 0,
+    propsThen.join(" | "),
+  );
+  await field.press("Escape");
+
   // ---- An item that leaves the app
 
   await open("/library/comments-row", null);
@@ -1405,7 +1484,10 @@ try {
   check(
     "No error in the page",
     errors.length === 0,
-    [...new Set(errors)].join("\n      "),
+    [
+      ...new Set(errors),
+      ...(output.match(/^Storybook starts again.*$/gm) ?? []),
+    ].join("\n      "),
   );
 } catch (error) {
   check("The check ran to the end", false, error.stack);

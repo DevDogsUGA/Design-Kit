@@ -10,6 +10,17 @@ export interface StudioProject {
   mcpCommand: string;
 }
 
+/** What `GET /_design-kit/storybook` returns. */
+export interface StorybookState {
+  /** Counts the restarts. A preview of an older run can show old code. */
+  run: number;
+  /** True until the Storybook of this run answers. */
+  isStarting: boolean;
+}
+
+/** The page sends the run of its previews with each action. */
+export const RUN_HEADER = "x-design-kit-run";
+
 /**
  * What the previews show. It comes with the review, because a review of one
  * phone size must never meet a preview of another.

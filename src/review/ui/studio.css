@@ -967,6 +967,13 @@ body {
       0 0 0 calc(1px / var(--zoom, 1)) #79839655,
       0 18px 35px -16px #23305438;
   }
+  .preview.waiting {
+    display: grid;
+    place-items: center;
+    padding: calc(16px / var(--zoom, 1));
+    font-size: calc(14px / var(--zoom, 1));
+    text-align: center;
+  }
   .preview iframe {
     position: absolute;
     left: 0;

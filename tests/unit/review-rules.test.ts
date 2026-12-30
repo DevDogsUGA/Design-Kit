@@ -1936,6 +1936,55 @@ describe("a result that is not complete", () => {
     expect(status([play], [unchecked])).toBe("ready");
     expect(status([unchecked], [])).toBe("approved");
   });
+  it("counts for a docs item too", () => {
+    const docsFacts = facts({
+      items: [
+        item("foundations", "Foundations", {
+          kind: "docs",
+          stories: [{ id: "foundations--docs", name: "Docs", slug: "docs" }],
+        }),
+      ],
+      sources: {
+        foundations: {
+          files: { "src/design/Foundations.mdx": "h1" },
+          uses: [],
+          source: "s1",
+        },
+      },
+    });
+    const docsVariations = [
+      "docs/desktop/light",
+      "docs/desktop/dark",
+      "docs/tablet/light",
+      "docs/tablet/dark",
+      "docs/phone/light",
+      "docs/phone/dark",
+    ] as const;
+    const source = createReview(docsFacts, EMPTY_REVIEW).review(
+      "foundations",
+    ).source;
+    const saved = run(docsFacts, [
+      {
+        type: "mark-variations",
+        item: "foundations",
+        source,
+        variations: [...docsVariations],
+        isApproved: true,
+      },
+      {
+        type: "report-checks",
+        item: "foundations",
+        source,
+        results: docsVariations.map((variation) => ({
+          variation,
+          issues: [unchecked],
+        })),
+      },
+    ]);
+    expect(texts(docsFacts, "foundations", saved)).toEqual([
+      "checks: The checks of Docs are not complete.",
+    ]);
+  });
 });
 
 describe("agents", () => {

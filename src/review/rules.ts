@@ -1185,7 +1185,9 @@ function listFailures(
         .filter((issue) => !issue.isWaived && !isTesting(issue))
         .map(({ rule }) => rule)
         // Axe does not run on an MDX page. It only has to load.
-        .filter((rule) => kind !== "docs" || rule === "error"),
+        .filter(
+          (rule) => kind !== "docs" || rule === "error" || rule === UNCHECKED,
+        ),
     );
     return [...rules].map((rule) => failureText(rule, name));
   });

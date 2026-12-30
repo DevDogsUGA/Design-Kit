@@ -4,17 +4,25 @@ import type { ColorScheme } from "../theme/types";
 
 export const REVIEW_CHANNEL = "design-kit-review";
 
-/** Vite sends this event when a file changes. Its data is an `Edit`. */
-export const EDIT_EVENT = "design-kit:edit";
+/**
+ * Storybook sends this event when the builder has seen a changed file. Its data
+ * is an `Edit`.
+ */
+export const EDIT_EVENT = "design-kit/edit";
+/** `GET <path>?since=<number of the page>` returns the edits after that page. */
+export const EDITS_PATH = "/__design-kit/edits";
 
 export interface Edit {
-  /** The addresses of the file's modules. */
-  urls: string[];
+  /**
+   * The addresses with the code of the file. Null when nobody knows them, and
+   * then every page counts as old.
+   */
+  urls: string[] | null;
   /** The first page that can only have the new code. */
   page: number;
 }
 
-/** The first script of a preview page has the number of the page here. */
+/** The review script of a preview page has the number of the page here. */
 export const PAGE_ATTRIBUTE = "data-design-kit-page";
 
 export interface ReviewRect {
