@@ -9,7 +9,14 @@
  * of `${BASE}/helmet.png`. It misses an address that only code puts together.
  */
 import { dirname, posix, resolve } from "node:path";
-import { MDX_FILE, SCRIPT_FILE, SHEET_FILE, STYLE_FILE } from "../core/imports";
+import { decodeHtmlReferences } from "../core/component-files";
+import {
+  COMPONENT_FILE,
+  MDX_FILE,
+  SCRIPT_FILE,
+  SHEET_FILE,
+  STYLE_FILE,
+} from "../core/imports";
 import type { CommitFiles } from "./commit-files";
 import { listPublicFiles } from "./public-folders";
 
@@ -17,7 +24,7 @@ import { listPublicFiles } from "./public-folders";
 const DELIMITER = /[\s"'`()<>{}[\],;=?#\\|*]/;
 const TOKEN = /[^\s"'`()<>{}[\],;=?#\\|*]+/g;
 const TEXT_FILES = [
-  ...[SCRIPT_FILE, MDX_FILE, STYLE_FILE, SHEET_FILE],
+  ...[SCRIPT_FILE, MDX_FILE, COMPONENT_FILE, STYLE_FILE, SHEET_FILE],
   /\.(json|html?|svg|xml|webmanifest|txt|md)$/i,
 ];
 /** The text before a token that code adds something to, as in `${a}/b` or `a + "/b"`. */
@@ -156,7 +163,11 @@ export function createPublicFiles(
     let files = direct.get(file);
     if (!files) {
       const isText = TEXT_FILES.some((pattern) => pattern.test(file));
-      const text = isText ? (commit.readText(file) ?? "") : "";
+      const raw = isText ? (commit.readText(file) ?? "") : "";
+      const text =
+        COMPONENT_FILE.test(file) && raw.includes("&")
+          ? `${raw}\n${decodeHtmlReferences(raw).text}`
+          : raw;
       files = [...addressesIn(text, file)].flatMap((address) =>
         (byAddress.get(address) ?? []).flatMap(withTarget),
       );

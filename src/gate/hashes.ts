@@ -11,9 +11,11 @@
  *   tracked file still counts, and its class can lose its styles.
  * - A public file whose address only code puts together, such as
  *   `/${name}.png`. `public-files.ts` finds the others.
- * - A file that only `import.meta.glob`, an alias in the Vite config or a build
- *   script names. When an import leads to nothing because of that, all files of
- *   the app or the package count.
+ * - A file that only `import.meta.glob`, `Astro.glob`, an alias in the Vite
+ *   config or a build script names. When an import leads to nothing because of
+ *   that, all files of the app or the package count.
+ * - A component that a plugin imports by its tag alone, such as with
+ *   `unplugin-vue-components` or Nuxt.
  * - A script behind an unused export of an index file changes the page when it
  *   loads. Style sheets there do count.
  * - The meta of a story gets another status tag, such as `agreed`. This is on
@@ -258,7 +260,7 @@ const describeOnlyStory = (path: string, content: Buffer): ReviewHash => ({
   kind: "unknown",
   isOnlyStory: true,
   reasons: [
-    `The check cannot read a story of the type "${extname(path)}" or find the files behind it. Write it in TypeScript or JavaScript, or take this type out of "stories" in the config of Storybook`,
+    `The check cannot read a story of the type "${extname(path)}" or find the files behind it. Write it in TypeScript, JavaScript, MDX, Vue, Svelte or Astro, or take this type out of "stories" in the config of Storybook`,
   ],
   files: { [path]: hashSource(content) },
 });
