@@ -8,7 +8,7 @@ import {
   parseComponentsConfig,
   resolveTsconfigAlias,
 } from "./paths";
-import { namesTailwind } from "./theme-files";
+import { importsTailwind, namesTailwind } from "./theme-files";
 
 /** How `init` gets a components.json in an app that has none. */
 export type ComponentsPlan =
@@ -115,9 +115,7 @@ export function findPlainThemes(appDir: string): {
   importsTailwind: boolean;
   themes: string[];
 } {
-  const files = findStyleFiles(appDir).filter(
-    ({ path }) => !isInPackage(appDir, path),
-  );
+  const files = findStyleFiles(appDir);
   return {
     importsTailwind: files.some((file) => file.isEntry),
     themes: files.filter(({ hasTheme }) => hasTheme).map(({ path }) => path),
@@ -190,6 +188,7 @@ function findStyleFiles(appDir: string): StyleFile[] {
       // Elsewhere than on Windows, a file name can have a backslash.
       .map((path) => normalize(path).split(sep).join("/"))
       .sort()
+      .filter((path) => !isInPackage(appDir, path))
       .map((path) => readStyleFile(appDir, path))
   );
 }
@@ -219,10 +218,30 @@ function readStyleFile(appDir: string, path: string): StyleFile {
   }
   return {
     ...text,
-    isEntry: isCss && namesTailwind(root),
+    isEntry:
+      isCss && (namesTailwind(root) || referencesTailwind(appDir, path, root)),
     hasOwnStyles: root.nodes.some(isDesign),
     hasTheme: isCss && !BUILD_FOLDER.test(path) && setsVariables(root, path),
   };
+}
+
+/** A reference can point to styles supplied by another package. */
+function referencesTailwind(
+  appDir: string,
+  path: string,
+  root: postcss.Root,
+): boolean {
+  if (
+    !root.nodes.some(
+      (node) => node.type === "atrule" && /^reference$/i.test(node.name),
+    )
+  )
+    return false;
+  try {
+    return importsTailwind([path], appDir);
+  } catch {
+    return true;
+  }
 }
 
 /** False for what a new project has in its file to load Tailwind CSS. */

@@ -9,7 +9,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { usesVite } from "../storybook/builder";
 import { listPackages } from "./paths";
-import { loadTs, parseSource } from "./stories";
+import { loadTs, moduleSpecifiers, parseSource } from "./stories";
 
 export const REACT_VITE = "@storybook/react-vite";
 
@@ -27,7 +27,12 @@ export function findStorybookFramework(appDir: string): string | null {
   if (text !== null) {
     const named = frameworkInConfig(text);
     if (named) return named.replace(/\/package\.json$/, "");
-    if (/["']@devdogsuga\/design-kit\/storybook["']/.test(text))
+    if (
+      moduleSpecifiers(text, "main.ts").some(
+        ({ text: specifier }) =>
+          specifier === "@devdogsuga/design-kit/storybook",
+      )
+    )
       return REACT_VITE;
   }
   const found = Object.keys(listPackages(appDir)).filter((name) =>

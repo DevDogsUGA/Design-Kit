@@ -2666,6 +2666,21 @@ describe("project detection", () => {
     expect(exists("components.json")).toBe(false);
   });
 
+  it("keeps an app theme that references a nested package's Tailwind CSS", async () => {
+    writeOtherApp("@storybook/html-vite");
+    rmSync(join(app, "components.json"));
+    write(
+      "src/styles/app.css",
+      '@reference "../../packages/widget/style.css";\n:root { --ink: black; }',
+    );
+    writeJson("packages/widget/package.json", { name: "widget" });
+    write("packages/widget/style.css", '@import "tailwindcss";');
+
+    expect(await init({ install: false })).toMatchObject({ ok: true });
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+    expect(exists("components.json")).toBe(true);
+  });
+
   it("uses a workspace Storybook framework with options before its name", async () => {
     writeOtherApp("@acme/storybook", false);
     write(
