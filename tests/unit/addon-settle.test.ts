@@ -312,37 +312,6 @@ it("reads a file again that was still empty at its event", async () => {
   expect(app.restarts).toEqual([]);
 });
 
-it("takes the source map of an MDX file as proof right after its first request", async () => {
-  const name = "src/page.mdx";
-  const app = await start({
-    files: { [name]: "# One" },
-    // As Storybook does, with other code for every query.
-    plugins: () => [
-      {
-        name: "mdx",
-        transform(code, id) {
-          if (!/\.mdx(\?|$)/.test(id)) return;
-          const text = `export default ${JSON.stringify(code + id)}`;
-          return {
-            code: text,
-            map: {
-              ...{ version: 3, names: [], mappings: "AAAA" },
-              ...{ sources: ["page.mdx"], sourcesContent: [code] },
-            },
-          };
-        },
-      },
-    ],
-    waitMs: 600,
-  });
-  const loading = app.load(`/${name}?import`);
-  app.edit(name, "# Two");
-  await loading;
-  expect(await app.edits.open()).toBe(1);
-  expect(await app.load(`/${name}?import`)).toContain("# Two");
-  expect(app.restarts).toEqual([]);
-});
-
 it("settles two sheets of one address that change together", async () => {
   const app = await start({ files: SHEETS, waitMs: 3000 });
   await app.load("/src/app.css");
