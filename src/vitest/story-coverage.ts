@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readDesignKitConfig } from "../core/config";
 import {
+  componentKey,
   isComponentType,
   listNames,
   LOADED_STORY,
@@ -235,8 +236,4 @@ function readStatus(
     };
   }
   return status;
-}
-
-function componentKey(file: string): string {
-  return posix.parse(file).name.toLowerCase();
 }

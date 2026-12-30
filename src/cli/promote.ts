@@ -26,6 +26,7 @@ import type {
 } from "../core/cli-types";
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
+  componentKey,
   componentPath,
   componentStemOf,
   findComponent,
@@ -33,6 +34,7 @@ import {
   isPlainFile,
   listNames,
   LOADED_STORY,
+  pickComponent,
   storyNameFor,
 } from "../core/find-component";
 import {
@@ -732,14 +734,22 @@ function draftFile(paths: ResolvedProjectPaths, name: string): string {
 
 /** The files in `ui` that already are the component with this name. */
 function describeTaken(paths: ResolvedProjectPaths, name: string): string[] {
-  const found = findComponent(paths.ui, name);
-  const names =
-    found.kind === "file"
-      ? [found.name]
-      : found.kind === "several"
-        ? found.names
-        : [];
-  return names.map((file) => join(paths.ui, file));
+  const names = listNames(paths.ui);
+  const stems = new Set(
+    names
+      .filter((file) => componentKey(file) === name.toLowerCase())
+      .map((file) => basename(file, extname(file))),
+  );
+  return [...stems].flatMap((stem) => {
+    const found = pickComponent(names, stem);
+    const matches =
+      found.kind === "file"
+        ? [found.name]
+        : found.kind === "several"
+          ? found.names
+          : [];
+    return matches.map((file) => join(paths.ui, file));
+  });
 }
 
 /**

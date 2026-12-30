@@ -62,6 +62,10 @@ export function pickComponent(
   return { kind: "none" };
 }
 
+/** The name used to compare a draft to a component in the approved folder. */
+export const componentKey = (file: string): string =>
+  basename(file, extname(file)).toLowerCase();
+
 /** The longest component name that owns a file in the same folder. */
 export function componentStemOf(
   names: readonly string[],

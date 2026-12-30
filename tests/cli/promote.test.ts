@@ -325,6 +325,23 @@ describe("a component of another type than .tsx", () => {
     await expectRefusal(() => promote("card"), 4, ["promote.target-exists"]);
   });
 
+  it("refuses a case-only collision across extensions", async () => {
+    write(`${UI}/Card.vue`, "");
+    write(`${DRAFT}/card.tsx`, "export default () => null;");
+    write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card"));
+    const config: unknown = JSON.parse(read("design-kit.json"));
+    if (typeof config !== "object" || config === null)
+      throw new Error("Expected a config object");
+    write("design-kit.json", {
+      ...config,
+      storyCoverage: { exclude: [`${UI}/Card.vue`] },
+    });
+    const result = await expectRefusal(() => promote("card"), 4, [
+      "promote.target-exists",
+    ]);
+    expect(result.diagnostics[0]!.message).toContain("Card.vue");
+  });
+
   it("takes an excluded .vue file off the list", async () => {
     write(`${UI}/card.vue`, "");
     write(`${UI}/card.stories.ts`, PLAIN_STORY("card.vue"));
