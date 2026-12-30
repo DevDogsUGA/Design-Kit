@@ -100,11 +100,28 @@ describe("the framework of Storybook", () => {
   it.each([
     [`export default { framework: "@storybook/html-vite" };`],
     [`export default { framework: { name: '@storybook/html-vite' } };`],
+    [`export default { framework: "@storybook/html-vite" as const };`],
+    [
+      `export default { framework: { name: getAbsolutePath("@storybook/html-vite/package.json") as string } } satisfies StorybookConfig;`,
+    ],
+    [
+      `const framework = ({ name: ("@storybook/html-vite") } as const); const config = { framework }; export default (config satisfies StorybookConfig);`,
+    ],
+    [
+      `export default { addons: [{ options: { framework: "@acme/other" } }], framework: "@storybook/html-vite" };`,
+    ],
     [
       `export default { framework: { name: getAbsolutePath("@storybook/html-vite"), options: {} } };`,
     ],
     [
       `// framework: "@storybook/react-vite"\nexport default createStorybookMain({ framework: "@storybook/html-vite" });`,
+    ],
+    [`export default defineMain({ framework: "@storybook/html-vite" });`],
+    [
+      `export default withTheme(defineMain({ framework: { name: "@storybook/html-vite" } }), {});`,
+    ],
+    [
+      `export default { framework: { name: dirname(require.resolve(join("@storybook/html-vite", "package.json"))) } };`,
     ],
   ])("comes from the config: %s", (text) => {
     write(".storybook/main.ts", text);
@@ -112,6 +129,15 @@ describe("the framework of Storybook", () => {
       devDependencies: { "@storybook/react-vite": "11.0.7" },
     });
     expect(findStorybookFramework(app)).toBe("@storybook/html-vite");
+  });
+
+  it("does not take a framework from addon options", () => {
+    write(
+      ".storybook/main.ts",
+      'export default { addons: [{ options: { framework: "@acme/other" } }] };',
+    );
+    write("package.json", {});
+    expect(findStorybookFramework(app)).toBeNull();
   });
 
   it("is React with Vite for the entry that loads it", () => {

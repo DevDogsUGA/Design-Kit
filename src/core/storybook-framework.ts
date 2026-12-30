@@ -46,35 +46,115 @@ export function findStorybookFramework(appDir: string): string | null {
 function frameworkInConfig(text: string): string | undefined {
   const ts = loadTs();
   const source = parseSource(ts, text, "main.ts");
+  const constants = new Map<string, TypeScript.Expression>();
+  for (const statement of source.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !(statement.declarationList.flags & ts.NodeFlags.Const)
+    )
+      continue;
+    for (const entry of statement.declarationList.declarations)
+      if (ts.isIdentifier(entry.name) && entry.initializer)
+        constants.set(entry.name.text, entry.initializer);
+  }
+
+  function valueOf(
+    value: TypeScript.Expression,
+    seen = new Set<string>(),
+  ): TypeScript.Expression {
+    for (;;) {
+      if (
+        ts.isAsExpression(value) ||
+        ts.isTypeAssertionExpression(value) ||
+        ts.isSatisfiesExpression(value) ||
+        ts.isParenthesizedExpression(value) ||
+        ts.isNonNullExpression(value)
+      ) {
+        value = value.expression;
+      } else if (ts.isIdentifier(value)) {
+        const next = constants.get(value.text);
+        if (!next || seen.has(value.text)) return value;
+        seen.add(value.text);
+        value = next;
+      } else {
+        return value;
+      }
+    }
+  }
+
   function readName(value: TypeScript.Expression): string | undefined {
-    if (ts.isStringLiteralLike(value)) return value.text;
-    if (ts.isCallExpression(value)) {
-      const [argument] = value.arguments;
+    const unwrapped = valueOf(value);
+    if (ts.isStringLiteralLike(unwrapped)) return unwrapped.text;
+    if (ts.isCallExpression(unwrapped)) {
+      // Such as `dirname(require.resolve(join("@acme/storybook", "package.json")))`.
+      const [argument] = unwrapped.arguments;
       if (argument) return readName(argument);
     }
     return undefined;
   }
-  function visit(node: TypeScript.Node): string | undefined {
-    if (
-      ts.isPropertyAssignment(node) &&
-      (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) &&
-      node.name.text === "framework"
-    ) {
-      const value = node.initializer;
-      if (!ts.isObjectLiteralExpression(value)) return readName(value);
-      for (const property of [...value.properties].reverse()) {
-        if (
-          ts.isPropertyAssignment(property) &&
-          (ts.isIdentifier(property.name) ||
-            ts.isStringLiteralLike(property.name)) &&
-          property.name.text === "name"
-        )
-          return readName(property.initializer);
+
+  function field(
+    value: TypeScript.Expression,
+    key: string,
+    seen = new Set<TypeScript.Node>(),
+  ): TypeScript.Expression | undefined {
+    const object = valueOf(value);
+    if (!ts.isObjectLiteralExpression(object) || seen.has(object))
+      return undefined;
+    seen.add(object);
+    for (const property of [...object.properties].reverse()) {
+      if (ts.isSpreadAssignment(property)) {
+        const child = field(property.expression, key, seen);
+        if (child) return child;
+      } else if (
+        (ts.isPropertyAssignment(property) ||
+          ts.isShorthandPropertyAssignment(property)) &&
+        (ts.isIdentifier(property.name) ||
+          ts.isStringLiteralLike(property.name)) &&
+        property.name.text === key
+      ) {
+        return ts.isPropertyAssignment(property)
+          ? property.initializer
+          : property.name;
       }
     }
-    return ts.forEachChild(node, visit);
+    return undefined;
   }
-  return visit(source);
+
+  for (const statement of [...source.statements].reverse()) {
+    let config: TypeScript.Expression;
+    if (ts.isExportAssignment(statement))
+      config = valueOf(statement.expression);
+    else if (
+      ts.isExpressionStatement(statement) &&
+      ts.isBinaryExpression(statement.expression)
+    ) {
+      const { left, right, operatorToken } = statement.expression;
+      if (
+        operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+        !ts.isPropertyAccessExpression(left) ||
+        !ts.isIdentifier(left.expression) ||
+        !(
+          (left.expression.text === "module" && left.name.text === "exports") ||
+          (left.expression.text === "exports" && left.name.text === "default")
+        )
+      )
+        continue;
+      config = valueOf(right);
+    } else continue;
+
+    // Such as `defineMain({ ... })`, or a function of the app around it.
+    while (ts.isCallExpression(config)) {
+      const [options] = config.arguments;
+      if (!options) return undefined;
+      config = valueOf(options);
+    }
+    const framework = field(config, "framework");
+    if (!framework) return undefined;
+    const name = field(framework, "name") ?? framework;
+    return readName(name);
+  }
+  return undefined;
 }
 
 /** Reads the first Storybook main file in extension order. */
