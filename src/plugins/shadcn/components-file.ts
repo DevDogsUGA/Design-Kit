@@ -6,7 +6,7 @@ import {
   findImportedBase,
   mainBases,
   type ShadcnBase,
-} from "./bases";
+} from "../../core/bases";
 import {
   type ComponentsConfigResult,
   findAliasPrefix,
@@ -14,8 +14,8 @@ import {
   findShadcnPrefix,
   parseComponentsConfig,
   resolveTsconfigAlias,
-} from "./paths";
-import { moduleSpecifiers } from "./stories";
+} from "../../core/paths";
+import { moduleSpecifiers } from "../../core/stories";
 
 /** How `init` gets a components.json in an app that has none. */
 export type ComponentsPlan =

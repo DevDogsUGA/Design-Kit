@@ -37,7 +37,7 @@ import {
   findBases,
   findPlainThemes,
   planComponentsFile,
-} from "../core/components-file";
+} from "../plugins/shadcn/components-file";
 import {
   COLOR_SCHEMES,
   type ColorScheme,
