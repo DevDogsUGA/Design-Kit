@@ -28,7 +28,7 @@ describe("the command list", () => {
     const { exitCode, stdout } = await run("--help");
     expect(exitCode).toBe(0);
     expect(stdout).toMatch(/^\s+review\s/m);
-    expect(stdout).not.toMatch(/^\s+(gate|bundle)\s/m);
+    expect(stdout).not.toMatch(/\b(gate|bundle)\b/i);
   });
 
   it.each(["gate", "bundle"])("still handles %s when named", async (name) => {

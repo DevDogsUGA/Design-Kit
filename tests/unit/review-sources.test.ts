@@ -112,6 +112,30 @@ async function read(...items: ReviewItem[]) {
 }
 
 describe("files", () => {
+  it("names a block of a .vue file that nobody can read", async () => {
+    const card = component("card", 'import "./badge.vue";');
+    const problems = async () => (await reader.read([card])).card!.problems;
+    write("src/ui/logo.png", "");
+    write(
+      "src/ui/badge.vue",
+      '<template><img src="~/ui/logo.png" /></template>',
+    );
+    expect(await problems()).toBeUndefined();
+    expect((await read(card)).card!.files).toContain("src/ui/logo.png");
+    write("src/ui/badge.vue", '<template lang="pug">p</template>');
+    expect(await problems()).toEqual([
+      expect.objectContaining({
+        text: expect.stringMatching(/badge\.vue.*pug/),
+      }),
+    ]);
+    write("src/ui/badge.vue", '<template src="./badge.html" />');
+    expect(await problems()).toEqual([
+      expect.objectContaining({
+        text: expect.stringMatching(/badge\.vue.*badge\.html/),
+      }),
+    ]);
+  });
+
   it("has the item's own story file, and not the one of an import", async () => {
     const card = component("card");
     const tabs = component("tabs", 'import "./card";');
@@ -1270,6 +1294,33 @@ describe("a package of the same repository", () => {
     ]);
     expect(await missing(card)).toEqual([undefined]);
   });
+
+  it.each([
+    ["with", "ring", false],
+    ["without", "other", true],
+  ])(
+    "counts a theme rule for a built file %s its class as a word",
+    async (_, word, isSame) => {
+      write("../packages/sdk/dist/tone.js", `export const tone = "${word}";\n`);
+      const theme = (width: number) =>
+        write("src/theme.css", `.ring { outline: ${width}px solid; }\n`);
+      const card = component(
+        "card",
+        'import "../../../packages/sdk/dist/tone.js";',
+      );
+      // A rule for a class that no component names opens every item.
+      const badge = component("badge", 'export const name = "ring";');
+      const filesOfCard = async () =>
+        (await reader.read([card, badge])).card!.files;
+      theme(1);
+      const before = await filesOfCard();
+      expect(Object.keys(before)).toContain("../packages/sdk/dist/tone.js");
+      theme(2);
+      const after = await filesOfCard();
+      if (isSame) expect(after).toEqual(before);
+      else expect(after).not.toEqual(before);
+    },
+  );
 
   it("misses no built file that only gives a type", async () => {
     rmSync(join(dir, PALETTE));
