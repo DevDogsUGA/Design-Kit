@@ -516,6 +516,10 @@ function packageResolution(file: string): PackageResolution {
                 "type",
                 "jsnext:main",
                 "jsnext",
+                // Vite reads these for an import in a style sheet.
+                "style",
+                "sass",
+                "less",
               ].includes(key),
             )
             .sort(([a], [b]) => a.localeCompare(b)),

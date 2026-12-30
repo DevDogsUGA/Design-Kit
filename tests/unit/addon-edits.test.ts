@@ -802,6 +802,19 @@ describe("a new file that takes over an import", () => {
     expect(app.restarts).toEqual([]);
   });
 
+  it.each(["style", "sass", "less"])(
+    "restarts when %s in a package.json leads to another sheet",
+    async (field) => {
+      const app = await start();
+      app.write("src/tokens/package.json", `{"${field}":"./a.css"}`);
+      app.write("src/tokens/a.css", "a { color: red }");
+      await app.load("/src/tokens/a.css");
+      app.write("src/tokens/package.json", `{"${field}":"./b.css"}`);
+      app.see("change", "src/tokens/package.json");
+      expect(app.restarts).toEqual(["src/tokens/package.json changed."]);
+    },
+  );
+
   it("restarts when a package.json that a loaded file can depend on changes", async () => {
     const app = await start();
     app.write("package.json", '{"name":"app"}');
