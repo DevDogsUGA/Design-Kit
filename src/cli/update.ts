@@ -302,6 +302,12 @@ async function syncComponents(
   const { appDir } = files;
   const { ui, draft } = config.paths;
   const components = readComponentsConfig(appDir);
+  if (!components.ok && components.reason === "missing") {
+    result.nextSteps.push(
+      "The app has no components.json, so update did not compare any component with shadcn.",
+    );
+    return;
+  }
   const localUtils = components.ok
     ? findLocalUtils(appDir, components.config)
     : null;

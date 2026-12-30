@@ -27,7 +27,7 @@ import type {
   RunAddFn,
   SharedCliOptions,
 } from "../core/cli-types";
-import { planComponentsFile } from "../core/components-file";
+import { findPlainThemes, planComponentsFile } from "../core/components-file";
 import {
   COLOR_SCHEMES,
   type ColorScheme,
@@ -87,6 +87,7 @@ import {
 } from "../core/theme-files";
 import { FileConflict, withFileTransaction } from "../core/transaction";
 import { KIT_VERSION } from "../core/version";
+import { hasTailwind } from "../core/tailwind";
 import { REVIEW_ADDON } from "../storybook/review-settings";
 import { hasToken, parseTheme } from "../theme/parse";
 import { detectFramework, findPlugin } from "../plugins";
@@ -136,6 +137,11 @@ export interface InitOptions extends SharedCliOptions {
    * design-kit.json, or detects them from the theme CSS.
    */
   colorSchemes?: ColorScheme[];
+  /**
+   * The CSS file with the variables of the app, for an app that has no
+   * design-kit.json and no components.json. Default: the only such file.
+   */
+  theme?: string;
   /** Any name. Default: what a plugin in `src/plugins/` detects. */
   framework?: string;
   packageManager?: PackageManager;
@@ -173,6 +179,8 @@ export interface InitDeps {
   selectColorSchemes?: (
     selected: readonly ColorScheme[],
   ) => Promise<ColorScheme[] | symbol>;
+  /** Returns a symbol when the user cancels. */
+  selectTheme?: (files: readonly string[]) => Promise<string | symbol>;
 }
 
 /** Offered by the checklist, but not selected. */
@@ -262,7 +270,39 @@ async function initialize(
       file: CONFIG_FILE_NAME,
     });
   }
-  const starters = await chooseComponents(options, deps);
+  let components = readComponentsConfig(appDir);
+  const given = options.theme && normalizePath(options.theme);
+  const known =
+    existingConfig?.paths.theme ??
+    (components.ok ? normalizePath(components.config.theme) : undefined);
+  const wrongTheme = describeWrongTheme(appDir, given, known);
+  if (wrongTheme !== null) {
+    return failedResult(result, 2, {
+      id: "init.wrong-theme",
+      message: wrongTheme,
+      file: options.theme,
+    });
+  }
+  const isPlain =
+    !components.ok &&
+    components.reason === "missing" &&
+    !findPlainThemes(appDir).importsTailwind &&
+    !hasTailwind(appDir, known ?? given ?? null);
+  if (isPlain && Array.isArray(options.components)) {
+    return failedResult(result, 2, {
+      id: "init.no-tailwind",
+      message:
+        "--components installs components of shadcn, which need Tailwind CSS. No package.json and no CSS file of this app names Tailwind CSS. Run init without --components, or install Tailwind CSS first. Nothing was changed.",
+    });
+  }
+  if (isPlain && options.customTokens === "on") {
+    return failedResult(result, 2, {
+      id: "init.no-tailwind",
+      message:
+        "--custom-tokens on configures cn for the classes of Tailwind CSS. No package.json and no CSS file of this app names Tailwind CSS. Run init without that flag. Nothing was changed.",
+    });
+  }
+  const starters = isPlain ? [] : await chooseComponents(options, deps);
   if (starters === null) {
     return failedResult(result, 2, {
       id: "init.missing-flag",
@@ -271,7 +311,6 @@ async function initialize(
     });
   }
 
-  let components = readComponentsConfig(appDir);
   // A new design-kit.json gets its folders from these aliases.
   const missingAliases =
     components.ok && !existingConfig
@@ -284,13 +323,21 @@ async function initialize(
       file: "components.json",
     });
   }
+  let configuredTheme = existingConfig?.paths.theme ?? given;
+  if (isPlain && !configuredTheme) {
+    const { themes } = findPlainThemes(appDir);
+    const chosen = await chooseTheme(themes, options, deps);
+    if (chosen === null) {
+      return failedResult(result, 2, {
+        id: "init.missing-flag",
+        message: `${themes.length === 0 ? "No CSS file of the app sets a custom property, such as --color-text" : `Several CSS files set custom properties: ${themes.join(", ")}`}. Pass --theme <file> with the CSS file that has the variables of the app. Nothing was changed.`,
+      });
+    }
+    configuredTheme = chosen;
+  }
   const plan =
-    !components.ok && components.reason === "missing"
-      ? planComponentsFile(
-          appDir,
-          plugin?.rsc ?? false,
-          existingConfig?.paths.theme,
-        )
+    !isPlain && !components.ok && components.reason === "missing"
+      ? planComponentsFile(appDir, plugin?.rsc ?? false, configuredTheme)
       : null;
   if (plan?.kind === "stop") {
     return failedResult(result, 2, {
@@ -305,13 +352,12 @@ async function initialize(
     components = plan.components;
   }
   const readThemePath = () =>
-    existingConfig?.paths.theme ??
-    themePath(components.ok ? components.config : undefined);
+    configuredTheme ?? themePath(components.ok ? components.config : undefined);
   let chosenSchemes = options.colorSchemes;
   if (
     !chosenSchemes &&
     !dryRun &&
-    (components.ok || needsShadcn) &&
+    (components.ok || needsShadcn || isPlain) &&
     isInteractive(options, deps.terminal)
   ) {
     // Ask before shadcn init runs, so that cancelling writes nothing. The theme
@@ -364,7 +410,7 @@ async function initialize(
       components = readComponentsConfig(appDir);
     }
   }
-  if (!components.ok) {
+  if (!components.ok && !isPlain) {
     return failedResult(result, 2, {
       id: "components.invalid",
       message: components.message,
@@ -393,7 +439,12 @@ async function initialize(
       detectColorSchemes(appDir, readThemePath()));
   const { packageManager: _, ...baseConfig } = existingConfig
     ? { ...existingConfig, colorSchemes }
-    : createConfig(appDir, framework, components.config, colorSchemes);
+    : createConfig(appDir, {
+        framework,
+        components: components.ok ? components.config : undefined,
+        theme: readThemePath(),
+        colorSchemes,
+      });
   // Without a lockfile or a packageManager field, design-kit.json keeps the
   // choice, so that doctor, update, and skill name the same runner as the
   // files that init writes. Once the project has one, the key goes away.
@@ -419,7 +470,8 @@ async function initialize(
   // A project with its own cn helper at aliases.utils needs no cn package.
   // As in `add`, a helper that shadcn wrote in this run does not count. This
   // also runs before configureCn writes src/lib/cn.ts.
-  const { customTokens = "auto" } = options;
+  const customTokens = isPlain ? "off" : (options.customTokens ?? "auto");
+  const usesCn = !isPlain;
   const localUtils =
     customTokens !== "on" && !needsShadcn && components.ok
       ? findLocalUtils(appDir, components.config)
@@ -432,7 +484,7 @@ async function initialize(
     hasThemeSwitcher: hasThemeSwitcher(colorSchemes),
     ownStorybook,
     hasStoryTests,
-    withCn: localUtils === null,
+    withCn: usesCn && localUtils === null,
     run: options.install && !dryRun ? run : null,
     result,
   });
@@ -482,7 +534,7 @@ async function initialize(
     hasStoryTests,
     addPrepare: options.prepare ?? true,
   });
-  await configureEslint(files, cnAlias, localUtils === null, result);
+  await configureEslint(files, cnAlias, usesCn && localUtils === null, result);
   checkTsconfigFiles(files, result);
 
   // 9. Write the design files.
@@ -572,6 +624,10 @@ async function initialize(
     result.nextSteps.push(
       `Design-Kit has no plugin for ${framework === undefined ? "the framework of this app" : `the framework "${framework}"`}. So the studio shows no pages of the site, and "add" writes no stories. Everything else works.`,
     );
+  if (isPlain)
+    result.nextSteps.push(
+      `The app does not use Tailwind CSS. So init wrote no components.json and installed no components, and the lint rules for its classes are off. The theme file is ${config.paths.theme}.`,
+    );
   if (!hasStoryTests)
     result.nextSteps.push(
       `Storybook uses ${ownStorybook}, which does not build with Vite, so there are no story tests in the terminal. The checks in the studio still run.`,
@@ -651,6 +707,49 @@ async function promptForComponents(
   });
 }
 
+/**
+ * Why `given`, the value of --theme, cannot be the theme. `known` is the file in
+ * design-kit.json or components.json. Null when nothing is wrong.
+ */
+function describeWrongTheme(
+  appDir: string,
+  given: string | undefined,
+  known: string | undefined,
+): string | null {
+  if (given === undefined) return null;
+  if (known !== undefined && normalizePath(known) !== given)
+    return `The app already has the theme file ${known}. Change it in design-kit.json, and in components.json if the app has that file, or run init without --theme. Nothing was changed.`;
+  if (!given.endsWith(".css") || readText(join(appDir, given)) === null)
+    return `--theme has to be a CSS file of the app, and ${given} is not one. Nothing was changed.`;
+  return null;
+}
+
+/** Null when a run that cannot prompt has no single file. */
+async function chooseTheme(
+  files: readonly string[],
+  options: InitOptions,
+  deps: InitDeps,
+): Promise<string | null> {
+  const [first, ...others] = files;
+  if (first === undefined) return null;
+  if (others.length === 0) return first;
+  if (!isInteractive(options, deps.terminal)) return null;
+  const chosen = await (deps.selectTheme ?? promptForTheme)(files);
+  if (typeof chosen === "symbol") throw new PromptCancelledError();
+  return chosen;
+}
+
+async function promptForTheme(
+  files: readonly string[],
+): Promise<string | symbol> {
+  const { select } = await import("@clack/prompts");
+  return select<string>({
+    message: "Which CSS file has the variables of the app?",
+    options: files.map((value) => ({ value })),
+    output: promptOutput(),
+  });
+}
+
 async function chooseColorSchemes(
   selected: readonly ColorScheme[],
   deps: InitDeps,
@@ -699,9 +798,17 @@ function themePath(components: ComponentsConfig | undefined): string {
 
 function createConfig(
   appDir: string,
-  framework: string | undefined,
-  components: ComponentsConfig | undefined,
-  colorSchemes: ColorScheme[],
+  {
+    framework,
+    components,
+    theme,
+    colorSchemes,
+  }: {
+    framework: string | undefined;
+    components: ComponentsConfig | undefined;
+    theme: string;
+    colorSchemes: ColorScheme[];
+  },
 ): DesignKitConfig {
   const { ui, hooks } = components?.resolved ?? {};
   const paths = {
@@ -709,7 +816,7 @@ function createConfig(
     ui: normalizePath(ui ?? DEFAULT_PATHS.ui),
     routes: findPlugin(framework)?.routes ?? DEFAULT_PATHS.routes,
     hooks: normalizePath(hooks ?? DEFAULT_PATHS.hooks),
-    theme: themePath(components),
+    theme: normalizePath(theme),
   };
   // Only a new config gets a baseline. A later run must not hide a new gap.
   const exclude = listComponentsWithoutStory(appDir, paths.ui);
@@ -909,7 +1016,7 @@ async function installPackages(context: {
   /** The framework package of a Storybook that is not for React with Vite. */
   ownStorybook: string | null;
   hasStoryTests: boolean;
-  /** False for a project with its own cn helper. */
+  /** False without Tailwind CSS, and for a project with its own cn helper. */
   withCn: boolean;
   /** Null when this run must not install anything. */
   run: RunCommandFn | null;

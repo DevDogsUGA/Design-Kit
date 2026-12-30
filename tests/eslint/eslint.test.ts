@@ -239,6 +239,36 @@ describe.each<EslintPackage>(["eslint", "eslint-v9", "eslint-v9-minimum"])(
   },
 );
 
+describe("an app without Tailwind CSS", () => {
+  const files = {
+    // The repository of the app ends here, not at the checkout of Design-Kit.
+    ".git/HEAD": "ref: refs/heads/main\n",
+    [DEFAULT_PATHS.theme]: ":root { --ink: #123456; }\n",
+    "src/components/ui-draft/card.tsx":
+      'export const Card = () => <p className="usa-card bg-red-500 p-[3px]" />;\n',
+    "src/routes/page.tsx":
+      'import { Card } from "@/components/ui-draft/card";\nexport const Page = () => <Card className="usa-button hover:[color:red] text-[13px] flex block" />;\n',
+  };
+
+  it("has the rules for folders and none for classes", async () => {
+    const root = createProject(files, { componentsJson: false });
+    expect(summarize(await lint(root))).toEqual([
+      "src/routes/page.tsx:1 error boundaries/dependencies",
+    ]);
+  });
+
+  it("has both again when package.json lists Tailwind CSS", async () => {
+    const root = createProject({
+      ...files,
+      "package.json": json({ devDependencies: { tailwindcss: "4.3.0" } }),
+      [DEFAULT_PATHS.theme]: '@import "tailwindcss";\n',
+    });
+    const rules = (await lint(root)).map(({ rule }) => rule);
+    expect(rules).toContain("shadcn/no-unknown-classes");
+    expect(rules).toContain("shadcn/no-arbitrary-values");
+  });
+});
+
 describe("draft import message", () => {
   it("names the draft file and the promote command", async () => {
     const root = createProject({

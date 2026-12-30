@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { join, relative } from "node:path";
 import { projectFolders } from "./paths";
 import { toPosixPath } from "./stories";
+import { hasTailwind } from "./tailwind";
 import { findVitestConfig, readStoryTestCss, readViteCss } from "./story-tests";
 
 export interface StoryCssProblem {
@@ -17,7 +18,10 @@ export interface StoryCssProblem {
  * The story tests have a Vite config of their own. This runs no config, and it
  * reports nothing about a part that only running one would show.
  */
-export function compareStoryCss(appDir: string): StoryCssProblem[] {
+export function compareStoryCss(
+  appDir: string,
+  theme: string,
+): StoryCssProblem[] {
   const vitest = findVitestConfig(projectFolders(appDir));
   if (vitest === null || hasOwnViteFinal(appDir)) return [];
   const tests = readStoryTestCss(vitest, findTailwindPlugin(appDir));
@@ -38,7 +42,12 @@ export function compareStoryCss(appDir: string): StoryCssProblem[] {
   const hasInlinePostcss = [storybook, tests].some(
     ({ options }) => options === null || options.includes("postcss"),
   );
-  if (differs && !hasInlinePostcss && !mayUsePostcss(appDir)) {
+  if (
+    differs &&
+    !hasInlinePostcss &&
+    !mayUsePostcss(appDir) &&
+    hasTailwind(appDir, theme)
+  ) {
     problems.push(
       storybook.tailwind
         ? {

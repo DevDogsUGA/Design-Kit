@@ -423,6 +423,30 @@ export function resolveThemeCssEntries(
 }
 
 /**
+ * True when a file that `resolveThemeCssEntries` finds loads Tailwind CSS, also
+ * in an import with `layer` or a condition. Throws for a file that is missing or
+ * is not CSS.
+ */
+export function importsTailwind(
+  cssFiles: readonly string[],
+  rootDir: string,
+): boolean {
+  return resolveThemeCssEntries(cssFiles, rootDir).some(({ path }) =>
+    postcss.parse(readFileSync(path, "utf8")).nodes.some((node) => {
+      if (node.type !== "atrule") return false;
+      const name = node.name.toLowerCase();
+      if (name === "tailwind") return true;
+      const specifier =
+        name === "import" ? parseImport(node.params)?.specifier : undefined;
+      return (
+        specifier !== undefined &&
+        /^tailwindcss(?:\/|$)/.test(withoutQuery(specifier))
+      );
+    }),
+  );
+}
+
+/**
  * Returns the absolute paths of every resolved theme CSS file in cascade order.
  */
 export function resolveThemeCssFiles(

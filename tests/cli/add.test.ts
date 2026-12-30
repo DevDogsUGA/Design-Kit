@@ -847,6 +847,20 @@ describe("corrections", () => {
     },
   );
 
+  it("needs components.json, and changes nothing without it", async () => {
+    rmSync(join(dir, "components.json"));
+    const before = readTree();
+    const run = fakeCommands({});
+    const result = await add("button", { runCommand: run });
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]).toMatchObject({
+      id: "components.missing",
+      message: expect.stringContaining("needs components.json"),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(readTree()).toEqual(before);
+  });
+
   it("removes the story of an approved component", async () => {
     write(`${UI}/button.tsx`, "// approved\n");
     write(`${UI}/button.stories.tsx`, "// approved\n");

@@ -13,7 +13,7 @@ import { compareStoryCss } from "../../src/core/story-css";
 let app: string;
 beforeEach(() => {
   app = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-story-css-")));
-  write("package.json", "{}\n");
+  write("package.json", '{ "devDependencies": { "tailwindcss": "4.3.0" } }\n');
   write(".storybook/main.ts", MAIN);
   write("vite.config.ts", vite("plugins: [react(), tailwindcss()]"));
   write("vitest.config.ts", vitest(PROJECT));
@@ -48,7 +48,7 @@ import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";
 import { defineConfig } from "vitest/config";
 export default defineConfig({ ${rest} test: { projects: [{ extends: true, test: { name: "unit" } }, ${project}] } });
 `;
-const problems = () => compareStoryCss(app);
+const problems = () => compareStoryCss(app, "src/app.css");
 
 const SCSS = "css: { preprocessorOptions: { scss: {} }, devSourcemap: true }";
 

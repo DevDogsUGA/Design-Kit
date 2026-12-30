@@ -105,6 +105,22 @@ export function planComponentsFile(
   return { kind, text, components: parseComponentsConfig(appDir, text) };
 }
 
+/**
+ * The CSS files that can be the theme of an app without Tailwind CSS: those that
+ * set variables for more than one component. `importsTailwind` is true when a
+ * file of the app does.
+ */
+export function findPlainThemes(appDir: string): {
+  importsTailwind: boolean;
+  themes: string[];
+} {
+  const files = findStyleFiles(appDir);
+  return {
+    importsTailwind: files.some((file) => file.isEntry),
+    themes: files.filter((file) => file.hasTheme).map(({ path }) => path),
+  };
+}
+
 function stop(reason: string): ComponentsPlan {
   return {
     kind: "stop",

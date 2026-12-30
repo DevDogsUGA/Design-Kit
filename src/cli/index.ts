@@ -111,6 +111,10 @@ export function createCli(
       parseComponents,
     )
     .option(
+      "--theme <file>",
+      "CSS file with the variables of an app that has no components.json.",
+    )
+    .option(
       "--color-schemes <schemes>",
       "Comma-separated color schemes: light, dark, or light,dark.",
       parseColorSchemes,
@@ -152,6 +156,7 @@ export function createCli(
           components?: string[] | "none";
           colorSchemes?: ColorScheme[];
           framework?: string;
+          theme?: string;
           packageManager?: PackageManager;
           customTokens: "auto" | "on" | "off";
           install: boolean;
@@ -171,6 +176,7 @@ export function createCli(
             components,
             colorSchemes,
             framework,
+            theme: flags.theme,
             packageManager,
             customTokens,
             install,

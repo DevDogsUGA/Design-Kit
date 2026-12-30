@@ -61,6 +61,7 @@ import {
   REACT_VITE,
 } from "../core/storybook-framework";
 import { kitDriftNotice } from "../core/version";
+import { hasTailwind } from "../core/tailwind";
 import { resolveVite } from "../core/vite";
 import { findPlugin } from "../plugins";
 import {
@@ -151,11 +152,13 @@ export async function runDoctor(
   if (config && !options.approvalsOnly) {
     checkKitVersion(appDir, config, packageManager, diagnostics);
     checkComponentsJson(appDir, config, diagnostics);
+    const isTailwind = hasTailwind(appDir, config.paths.theme);
+    if (!isTailwind) reportNoTailwind(diagnostics);
     if (!options.skipStorybook) {
       await checkStorybookDoctor(appDir, run, diagnostics);
     }
     checkStorybookFiles(appDir, config, diagnostics);
-    for (const problem of compareStoryCss(appDir))
+    for (const problem of compareStoryCss(appDir, config.paths.theme))
       diagnostics.push({
         id: "storybook.css-differs",
         severity: "warning",
@@ -164,7 +167,8 @@ export async function runDoctor(
     await checkEslint(appDir, config, run, diagnostics);
     checkStories(appDir, config, packageManager, diagnostics);
     checkCnInstalled(appDir, config, packageManager, diagnostics);
-    await checkCnTheme(appDir, config, packageManager, diagnostics);
+    if (isTailwind)
+      await checkCnTheme(appDir, config, packageManager, diagnostics);
     checkDarkTheme(appDir, config, diagnostics);
     checkSkillShims(appDir, packageManager, diagnostics);
     checkDeprecatedUses(appDir, packageManager, diagnostics);
@@ -253,6 +257,16 @@ function checkKitVersion(
   }
 }
 
+function reportNoTailwind(diagnostics: Diagnostic[]): void {
+  diagnostics.push({
+    id: "tailwind.none",
+    severity: "info",
+    message:
+      "The app does not use Tailwind CSS, so the lint rules for its classes are off.",
+    file: "package.json",
+  });
+}
+
 function checkComponentsJson(
   appDir: string,
   config: DesignKitConfig,
@@ -268,7 +282,9 @@ function checkComponentsJson(
 
   const components = readComponentsConfig(appDir);
   if (!components.ok) {
-    invalid(components.message);
+    const usesShadcn = Object.keys(config.upstreamComponents ?? {}).length > 0;
+    if (components.reason !== "missing" || usesShadcn)
+      invalid(components.message);
     return;
   }
   const { aliases, resolved, isRadixBase, style } = components.config;

@@ -206,10 +206,24 @@ describe("preconditions", () => {
       "promote.invalid-name",
       "promote.invalid-name",
     ]);
-    rmSync(join(dir, "components.json"));
+    write("components.json", "{}");
     await expectRefusal(() => promote("button"), 2, ["components.invalid"]);
     write("design-kit.json", "{}");
     await expectRefusal(() => promote("button"), 2, ["config.invalid"]);
+  });
+
+  it("works without components.json, and writes relative imports", async () => {
+    rmSync(join(dir, "components.json"));
+    draft("button");
+    write(
+      "src/routes/home.tsx",
+      'import { X } from "../components/ui-draft/button";\nimport { X as Y } from "~/components/ui-draft/button";\n',
+    );
+    expect(await promote("button")).toMatchObject({ ok: true, exitCode: 0 });
+    expect(exists(`${UI}/button.tsx`)).toBe(true);
+    expect(read("src/routes/home.tsx")).toBe(
+      'import { X } from "../components/ui/button";\nimport { X as Y } from "../components/ui/button";\n',
+    );
   });
 
   it("skips a component that is already approved", async () => {

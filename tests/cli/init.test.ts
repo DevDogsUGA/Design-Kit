@@ -119,7 +119,9 @@ function writeProject(
     name: "site",
     packageManager: "pnpm@12.21.0",
     scripts: { test: "vitest run" },
-    devDependencies: { vite: "8.4.4", vitest: "5.1.2" },
+    devDependencies: {
+      ...{ tailwindcss: "4.3.0", vite: "8.4.4", vitest: "5.1.2" },
+    },
     ...changes.packageJson,
   });
   writeJson("components.json", {
@@ -2497,6 +2499,97 @@ describe("starter components", () => {
   });
 });
 
+describe("an app without Tailwind CSS", () => {
+  const writePlain = (css: Record<string, string> = {}) => {
+    writeProject({
+      packageJson: {
+        dependencies: { react: "19.3.1" },
+        devDependencies: { vite: "8.4.4", vitest: "5.1.2" },
+      },
+    });
+    rmSync(join(app, "components.json"));
+    for (const [path, text] of Object.entries(css)) write(path, text);
+  };
+
+  it("gets no components.json, no cn and no components", async () => {
+    writePlain({ "src/reset.css": "body { margin: 0; }\n" });
+    const run = createRun();
+    const runAdd = vi.fn();
+    const result = await init({ components: undefined, runAdd }, { run });
+    expect(result).toMatchObject({ ok: true, exitCode: 0 });
+    expect(readDesignKitConfig(app)).toMatchObject({
+      colorSchemes: ["light", "dark"],
+      paths: { theme: "src/styles/app.css", ui: "src/components/ui" },
+    });
+    expect(exists("components.json")).toBe(false);
+    expect(exists("src/lib/cn.ts")).toBe(false);
+    expect(runAdd).not.toHaveBeenCalled();
+    expect(
+      installedPackages(run).filter((name) => /^(?:cn|tailwind)/.test(name)),
+    ).toEqual([]);
+    expect(JSON.stringify(run.mock.calls)).not.toContain("shadcn");
+    expect(result.nextSteps.join("\n")).toContain("does not use Tailwind CSS");
+    expect(read("src/design/Foundations.mdx")).toContain("app.css?raw");
+    const again = snapshot();
+    expect(await init()).toMatchObject({ ok: true, updated: [], created: [] });
+    expect(snapshot()).toEqual(again);
+  });
+
+  it.each<[string, Partial<InitOptions>, string]>([
+    ["--components button", { components: ["button"] }, "--components"],
+    ["--custom-tokens on", { customTokens: "on" }, "--custom-tokens on"],
+    ["a missing --theme", { theme: "src/gone.css" }, "src/gone.css"],
+    ["a --theme of Sass", { theme: "src/theme.scss" }, "src/theme.scss"],
+  ])("refuses %s and changes nothing", async (_name, options, message) => {
+    writePlain({ "src/theme.scss": "$a: 1px;\n" });
+    const before = snapshot();
+    const result = await init(options);
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]!.message).toContain(message);
+    expect(snapshot()).toEqual(before);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["several files", { "src/other.css": ":root { --a: 1px; }\n" }],
+    ["no file", { "src/styles/app.css": "body { margin: 0; }\n" }],
+  ])("names --theme when %s can be the theme", async (_name, css) => {
+    writePlain(css);
+    const before = snapshot();
+    const result = await init();
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]!.message).toContain("Pass --theme <file>");
+    expect(snapshot()).toEqual(before);
+    expect((await init({ theme: "./src/styles/app.css" })).ok).toBe(true);
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+  });
+
+  it("asks which file is the theme", async () => {
+    writePlain({ "src/other.css": ":root { --a: 1px; }\n" });
+    const selectTheme = vi.fn(async () => "src/other.css");
+    const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
+    const result = await init(
+      { yes: false, colorSchemes: ["light"] },
+      { selectTheme, terminal },
+    );
+    expect(result.ok).toBe(true);
+    expect(selectTheme).toHaveBeenCalledExactlyOnceWith([
+      "src/other.css",
+      "src/styles/app.css",
+    ]);
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/other.css");
+  });
+
+  it("refuses a --theme that is not the one of the app", async () => {
+    writeProject();
+    write("src/other.css", ":root { --a: 1px; }\n");
+    const before = snapshot();
+    const result = await init({ theme: "src/other.css" });
+    expect(result).toMatchObject({ ok: false, exitCode: 2 });
+    expect(result.diagnostics[0]!.message).toContain("src/styles/app.css");
+    expect(snapshot()).toEqual(before);
+  });
+});
+
 describe("project detection", () => {
   it("exits 2 for an unsupported project", async () => {
     expect(await init()).toMatchObject({ exitCode: 2, ok: false });
@@ -3302,7 +3395,14 @@ describe("an app with its own styles and no components.json", () => {
     ],
     [
       "no file imports Tailwind CSS",
-      () => write("src/styles/app.css", DARK_CSS),
+      () => {
+        write("src/styles/app.css", DARK_CSS);
+        const { devDependencies, ...others } = readPackage();
+        writeJson("package.json", {
+          ...others,
+          devDependencies: { ...devDependencies, tailwindcss: "4.3.0" },
+        });
+      },
       "No CSS file of the app imports Tailwind CSS",
     ],
     [

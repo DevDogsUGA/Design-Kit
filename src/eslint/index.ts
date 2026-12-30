@@ -9,6 +9,7 @@ import { createConfig } from "eslint-plugin-boundaries/config";
 import storybook from "eslint-plugin-storybook";
 import { type DesignKitPaths, readDesignKitConfig } from "../core/config";
 import { formatDesignKitCommand, readComponentsConfig } from "../core/paths";
+import { hasTailwind } from "../core/tailwind";
 
 export type { DesignKitPaths };
 
@@ -336,12 +337,15 @@ export function designKit(options: DesignKitEslintOptions): Linter.Config[] {
   const paths = readPaths(options);
   const sourceFiles = buildSourceFiles(paths);
 
+  const isTailwind = hasTailwind(rootDir, paths.theme);
+
   return [
     parserConfig(rootDir, sourceFiles),
     boundariesConfig(rootDir, paths, sourceFiles),
     tailwindConfig(rootDir, paths, sourceFiles),
     shadcnConfig(options, sourceFiles),
     ...folderOverrides(paths),
+    ...(isTailwind ? [] : [withoutTailwind(sourceFiles)]),
     ...(options.storybook === false
       ? []
       : (storybook.configs["flat/recommended"] as Linter.Config[])),
@@ -553,6 +557,27 @@ function shadcnConfig(
       "shadcn/no-inline-styles": "warn",
       "shadcn/require-static-classes": "warn",
     },
+  };
+}
+
+/**
+ * Turns off the rules that check classes of Tailwind CSS. The plugins stay in
+ * the config, so that an app can still name their rules.
+ */
+function withoutTailwind(sourceFiles: string[]): Linter.Config {
+  const off = [
+    ...Object.keys(betterTailwind.rules).map(
+      (name) => `better-tailwindcss/${name}`,
+    ),
+    "shadcn/no-raw-colors",
+    "shadcn/no-arbitrary-values",
+    "shadcn/no-unknown-classes",
+    "design-kit/no-arbitrary-modifiers",
+  ];
+  return {
+    name: "design-kit/without-tailwindcss",
+    files: sourceFiles,
+    rules: Object.fromEntries(off.map((rule) => [rule, "off"])),
   };
 }
 

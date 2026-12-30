@@ -1566,6 +1566,16 @@ describe("a withdrawal", () => {
     });
   });
 
+  it("works without components.json, as Approve does", async () => {
+    rmSync(join(dir, "components.json"));
+    const approval = await approveDraft();
+    expect(approval.item).toBe("ui-button");
+    expect(await warnings()).toEqual([]);
+    expect(await withdraw(button)).toBeNull();
+    expect(read(STORY)).toContain("proposed");
+    expect(exists(APPROVAL)).toBe(false);
+  });
+
   it("can be approved again, and the files are then as before", async () => {
     await approveDraft();
     const { [APPROVAL]: _, ...before } = readTree();
