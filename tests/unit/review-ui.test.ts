@@ -8,6 +8,7 @@ import type {
   ItemStatus,
   ReviewState,
   Variation,
+  StudioAction,
   VariationKey,
 } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
@@ -957,6 +958,20 @@ describe("Approve while Storybook starts again", () => {
       ),
     );
     expect(stepHtml).toContain("Storybook is starting again.");
+  });
+
+  it("keeps the preview run of an approval sent after checks finish", async () => {
+    const approve = {
+      type: "approve",
+      item: "ui-button",
+      source: "s1",
+      plan: "p1",
+    } satisfies StudioAction;
+    const queue = createActionQueue(
+      () => 1,
+      async (_, run) => run,
+    );
+    expect(await queue(approve, 0)).toBe(0);
   });
 
   it("stamps queued actions with the run at click time instead of when the previous action ends", async () => {

@@ -318,6 +318,7 @@ export function ApproveButton({
   const [opened, setOpened] = useState<{
     /** From that moment. The reviewer decided about this one. */
     source: string;
+    run: number;
     /** Why the dialog is open again. */
     failure: Failure | null;
   } | null>(null);
@@ -329,7 +330,11 @@ export function ApproveButton({
     if (approval?.isRunning) return;
     // The dialog opens again, and loads the new list.
     if (isAsked.current && approval?.hasOtherPlan)
-      setOpened({ source: review.source, failure: approval.failure });
+      setOpened({
+        source: review.source,
+        run: storybook.run,
+        failure: approval.failure,
+      });
     isAsked.current = false;
     // Only the answer opens it.
   }, [approval]);
@@ -344,12 +349,18 @@ export function ApproveButton({
         title={
           storybook.isStarting ? "Storybook is starting again." : undefined
         }
-        onClick={() => setOpened({ source: review.source, failure: null })}
+        onClick={() =>
+          setOpened({
+            source: review.source,
+            run: storybook.run,
+            failure: null,
+          })
+        }
       >
         <Check />
         Approve
       </button>
-      {opened !== null && (
+      {opened !== null && opened.run === storybook.run && (
         <ApproveDialog
           item={item}
           failure={opened.failure}

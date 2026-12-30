@@ -52,7 +52,13 @@ import {
   useDesigns,
   useStudio,
 } from "./context";
-import { type Act, useProject, useReview, useStorybook } from "./data";
+import {
+  type Act,
+  type Outcome,
+  useProject,
+  useReview,
+  useStorybook,
+} from "./data";
 import { Details } from "./details";
 import { type Side, useDrawer } from "./drawer";
 import { ConnectDialog, type OnSent } from "./feedback";
@@ -280,30 +286,18 @@ function useApproval({
 } {
   const { project, state, storybook } = useStudio();
   const [approval, setApproval] = useState<Approval | null>(null);
-  const latestRun = useRef(storybook.run);
-  useLayoutEffect(() => {
-    latestRun.current = storybook.run;
-  });
   const done = useRef(onDone);
   useLayoutEffect(() => {
     done.current = onDone;
   });
   async function approve(item: ReviewItem, seen: SeenApproval) {
-    const atRun = latestRun.current;
+    const atRun = storybook.run;
     setApproval({ item: item.id, isRunning: true, failure: null });
     // The server refuses the item when one of these results is a failure.
     const unsaved = await flush();
-    const restarted = latestRun.current !== atRun;
-    const outcome = unsaved
-      ? ({ ok: false, ...unsaved } as const)
-      : restarted
-        ? ({
-            ok: false,
-            error:
-              "Storybook started again, so the preview can show old code. Look at the new preview, then try again.",
-            isFromOldPreview: true,
-          } as const)
-        : await act({ type: "approve", item: item.id, ...seen });
+    const outcome: Outcome = unsaved
+      ? { ok: false, ...unsaved }
+      : await act({ type: "approve", item: item.id, ...seen }, atRun);
     if (!outcome.ok) {
       setApproval({
         ...{ item: item.id, isRunning: false, failure: outcome },

@@ -41,8 +41,7 @@ export function restartReasonIn(output: string): string {
 
 /**
  * Stops a restart loop when Storybook restarts repeatedly for the same reason
- * within a short window. Alternating reasons (such as adding and deleting a
- * file) reset the streak.
+ * within a short window. A longer streak with any reason also stops the loop.
  */
 export function createRestartGuard({
   maxRepeats = RESTART_LOOP_LIMIT,
@@ -55,14 +54,15 @@ export function createRestartGuard({
 } = {}): { record: (reason: string) => string | null } {
   let lastReason: string | null = null;
   let times: number[] = [];
-  let allTimes: number[] = [];
+  let lastStartedAt = -Infinity;
+  let consecutive = 0;
   return {
     record(reason) {
       const at = now();
-      allTimes = allTimes.filter((one) => at - one <= windowMs);
-      allTimes.push(at);
-      if (allTimes.length >= RESTART_LIMIT)
-        return `Storybook restarted ${RESTART_LIMIT} times within ${Math.round(windowMs / 1000)} seconds. Last reason: ${reason || "unknown"}.`;
+      consecutive = at - lastStartedAt <= windowMs ? consecutive + 1 : 1;
+      lastStartedAt = at;
+      if (consecutive >= RESTART_LIMIT)
+        return `Storybook restarted ${RESTART_LIMIT} times without a ${Math.round(windowMs / 1000)}-second break. Last reason: ${reason || "unknown"}.`;
       if (reason !== lastReason) {
         lastReason = reason;
         times = [at];

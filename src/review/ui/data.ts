@@ -2,6 +2,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -157,7 +158,7 @@ export function useProject(state: ReviewState | null): {
 
 /**
  * Whether Storybook runs, and how often it started again. Null until the first
- * answer. `run` always has the newest number.
+ * answer. `run` has the number shown by the studio.
  */
 export function useStorybook(): {
   storybook: StorybookState | null;
@@ -165,11 +166,13 @@ export function useStorybook(): {
 } {
   const [storybook, setStorybook] = useState<StorybookState | null>(null);
   const run = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    run.current = storybook?.run ?? null;
+  }, [storybook]);
   const load = useCallback(async (signal: AbortSignal) => {
     try {
       const next = await getJson(`${PRIVATE_FOLDER}/storybook`, signal);
       if (!isStorybook(next)) return;
-      run.current = next.run;
       setStorybook((before) =>
         before?.run === next.run && before.isStarting === next.isStarting
           ? before
@@ -206,7 +209,10 @@ export type Outcome =
       isFromOldPreview?: boolean;
     } & Failure);
 
-export type Act = (action: StudioAction) => Promise<Outcome>;
+export type Act = (
+  action: StudioAction,
+  previewRun?: number,
+) => Promise<Outcome>;
 
 function isState(value: unknown): value is ReviewState {
   return (
@@ -266,10 +272,10 @@ async function post(
 export function createActionQueue<T>(
   readRun: () => number | null,
   send: (action: StudioAction, run: number | null) => Promise<T>,
-): (action: StudioAction) => Promise<T> {
+): (action: StudioAction, previewRun?: number) => Promise<T> {
   let last: Promise<unknown> = Promise.resolve();
-  return (action) => {
-    const atRun = readRun();
+  return (action, previewRun) => {
+    const atRun = previewRun ?? readRun();
     const answer = last.then(() => send(action, atRun));
     // An approval can take a minute, so nothing waits for it.
     if (action.type !== "approve") last = answer;
@@ -318,8 +324,8 @@ export function useReview(run: RefObject<number | null>): {
   );
   const refresh = usePolling(load, REVIEW_MS);
   const act = useCallback<Act>(
-    async (action) => {
-      const { outcome, state: next } = await enqueue(action);
+    async (action, previewRun) => {
+      const { outcome, state: next } = await enqueue(action, previewRun);
       finished.current += 1;
       // Of two actions at once, the older state can arrive last.
       if (next && next.revision >= (revision.current ?? 0)) take(next);

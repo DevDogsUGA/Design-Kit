@@ -143,12 +143,14 @@ const folderOf = (address: string) => new URL(".", address).href;
 
 /** Calls `onEdit` when this page has the old code of a file. */
 function watchEdits(source: EditSource, onEdit: () => void) {
-  const edits = new Map<string, number>();
+  const edits = new Set<string>();
   /** The last edit that this page has heard of. */
   let last = source.page;
-  const pathOf = (url: string) => new URL(url, location.href).pathname;
-  const isOld = ({ name, startTime }: PerformanceEntry) =>
-    startTime < (edits.get(pathOf(name)) ?? 0);
+  const pathOf = (url: string) => {
+    const { origin, pathname } = new URL(url, location.href);
+    return origin === location.origin ? pathname : origin + pathname;
+  };
+  const isEdited = ({ name }: PerformanceEntry) => edits.has(pathOf(name));
   function take({ urls, page }: Edit) {
     if (page <= last) return;
     last = page;
@@ -157,19 +159,12 @@ function watchEdits(source: EditSource, onEdit: () => void) {
       onEdit();
       return;
     }
-    const now = performance.now();
-    const fresh = new Set<string>();
-    for (const url of urls) {
-      const pathname = pathOf(url);
-      edits.set(pathname, now);
-      fresh.add(pathname);
-    }
+    const changed = new Set(urls.map(pathOf));
+    for (const path of changed) edits.add(path);
     if (
       performance
         .getEntriesByType("resource")
-        .some(
-          ({ name, startTime }) => fresh.has(pathOf(name)) && startTime < now,
-        )
+        .some(({ name }) => changed.has(pathOf(name)))
     )
       onEdit();
   }
@@ -193,9 +188,9 @@ function watchEdits(source: EditSource, onEdit: () => void) {
   );
   // The socket of Storybook opens after the first files have loaded.
   window.addEventListener("load", () => void catchUp());
-  // A file that was on its way counts too.
+  // The watcher can report an edit before the builder drops its cached answer.
   new PerformanceObserver((list) => {
-    if (list.getEntries().some(isOld)) onEdit();
+    if (list.getEntries().some(isEdited)) onEdit();
   }).observe({ type: "resource" });
 }
 

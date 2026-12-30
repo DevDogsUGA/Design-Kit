@@ -490,6 +490,43 @@ describe("an edit", () => {
     await later(150);
     expect(app.asked.length).toBeLessThanOrEqual(4);
   });
+  it("drops the probe of a superseded settle after its pending answer", async () => {
+    const app = await start();
+    const file = join(app.root, "src/other.js");
+    const files = createPreviewFiles(app.root, () => []);
+    const restarts: string[] = [];
+    let reply!: (text: string) => void;
+    const response = new Promise<string>((resolve) => {
+      reply = resolve;
+    });
+    let reads = 0;
+    let probes = 0;
+    const edits = createEdits({
+      root: app.root,
+      files,
+      waitMs: 250,
+      extensions: () => listExtensions(),
+      async ask(address) {
+        if (address.includes("?")) probes += 1;
+        else if (++reads === 1) return response;
+        return readFileSync(file, "utf8");
+      },
+      tell: () => {},
+      restart: (reason) => restarts.push(reason),
+    });
+    files.note("/src/other.js");
+    app.write("src/other.js", 'export const word = "v1";');
+    edits.report("change", file);
+    await Promise.resolve();
+    app.write("src/other.js", 'export const word = "v2";');
+    edits.report("change", file);
+    reply("export {};");
+
+    expect(await edits.open()).toBe(2);
+    expect(probes).toBe(1);
+    expect(restarts).toEqual([]);
+  });
+
   it("ends an older settle cleanly when a newer edit arrives", async () => {
     const root = realpathSync(
       mkdtempSync(join(tmpdir(), "design-kit-settle-")),

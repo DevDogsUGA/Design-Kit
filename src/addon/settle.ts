@@ -121,12 +121,13 @@ export function createSettler({
       string,
       { query: string; body: Exclude<BuilderAnswer, null> }
     >,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const diskText = bytes?.toString("utf8");
     const checks = await Promise.all(
       files.addressesOf(file).map(async (address) => {
         const served = await askOnce(address);
-        if (served === null) return false;
+        if (signal?.aborted || served === null) return false;
         if (
           typeof served === "string" &&
           isScript(file) &&
@@ -168,7 +169,7 @@ export function createSettler({
     >();
 
     while (!signal.aborted && !isRestarting()) {
-      const isCurrent = await checkAddresses(file, bytes, freshChecks);
+      const isCurrent = await checkAddresses(file, bytes, freshChecks, signal);
       if (signal.aborted || isRestarting()) return;
       if (isCurrent) {
         confirmedBytes.set(pathKey(file), bytes);

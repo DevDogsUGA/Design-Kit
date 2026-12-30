@@ -187,6 +187,18 @@ describe("watchEdits", () => {
     }
   });
 
+  it("marks a late load of an edited file in an older preview", () => {
+    const env = runWatchEdits();
+    try {
+      env.setNow(100);
+      env.emitEdit({ page: 1, urls: ["/src/card.tsx"] });
+      env.finishResource("http://127.0.0.1:6006/src/card.tsx", 150);
+      expect(env.posted.filter(isUpdated)).toHaveLength(1);
+    } finally {
+      env.restore();
+    }
+  });
+
   it("does not report an edit of an unrelated file after an earlier edit of a loaded file", () => {
     const env = runWatchEdits({
       entries: [{ name: "http://127.0.0.1:6006/src/card.tsx", startTime: 20 }],
