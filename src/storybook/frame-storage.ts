@@ -1,8 +1,8 @@
 /**
- * A script for the preview page of a bundle. The review page shows a preview in
- * a frame without access to its origin, and there a browser throws at every use
- * of the storage and of the cookies. A component that reads its theme from them
- * would show an error in place of itself. So the preview gets a storage that
+ * A script for the preview page of a bundle. A page can show a preview in a frame
+ * without access to its origin, and there a browser throws at every use of the
+ * storage and of the cookies. A component that reads its theme from them would
+ * show an error in place of itself. So the preview gets a storage that
  * lasts until it closes, and an empty cookie. It is a text, because it has to run
  * before every module. Where the browser allows the real ones, nothing changes.
  */

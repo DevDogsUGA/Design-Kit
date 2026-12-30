@@ -183,7 +183,7 @@ export interface OpenFiles {
   /**
    * `isType` is true for an import that a build leaves out. A second target is
    * what a build loads, when a package.json has another one for it. Both count,
-   * because the studio shows one and the published Storybook the other. Without a
+   * because the studio shows one and a built Storybook the other. Without a
    * commit, only a file of the app that its own `imports` name is a second
    * target. A package often names its source for the dev server and its built file
    * for a build, and a review must not wait for that file.

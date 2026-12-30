@@ -2,7 +2,7 @@
  * Runs inside a preview frame and answers the review studio, which is a page on
  * another port. The studio cannot read this document, so everything goes
  * through messages. Only the origin that the addon passes in is answered.
- * In a bundle, the review page takes the place of the studio.
+ * In a bundle, it answers the page that embeds the preview.
  */
 import {
   type Edit,
@@ -39,7 +39,7 @@ export function startReviewFrame(origin: string, source?: EditSource): void {
     return;
   }
   // "Open in Storybook" shows the same page inside Storybook's own one. In a
-  // bundle that page can have the origin of the review page, but it is always in
+  // bundle that page can have the origin of the embedding page, but is always in
   // the folder of this one.
   if (!document.referrer || new URL(document.referrer).origin !== origin)
     return;

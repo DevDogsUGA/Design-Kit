@@ -13,7 +13,7 @@ export const REVIEW_TOKEN_VARIABLE = "DESIGN_KIT_REVIEW_TOKEN";
 export const REVIEW_TOKEN_HEADER = "x-design-kit-token";
 /**
  * `design-kit bundle` sets this variable when it builds Storybook. It holds the
- * origin of the review page, or `OWN_ORIGIN`.
+ * origin allowed to inspect previews, or `OWN_ORIGIN`.
  */
 export const BUNDLE_ORIGIN_VARIABLE = "DESIGN_KIT_BUNDLE_ORIGIN";
 export const OWN_ORIGIN = "own";
