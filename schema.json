@@ -141,7 +141,7 @@
       "additionalProperties": { "$ref": "#/definitions/sha256" }
     },
     "upstreamComponents": {
-      "description": "The shadcn source each component came from, keyed by component name.",
+      "description": "Where each component came from, keyed by the name of its file.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
@@ -149,7 +149,22 @@
         "required": ["hash", "shadcnVersion"],
         "properties": {
           "hash": { "$ref": "#/definitions/sha256" },
-          "shadcnVersion": { "type": "string", "minLength": 1 }
+          "shadcnVersion": { "type": "string", "minLength": 1 },
+          "source": {
+            "description": "What a person gave to `add`: a name such as @acme/button, or an address without a user, a query and a fragment. Missing for shadcn's own registry. Null for a local file.",
+            "type": ["string", "null"],
+            "pattern": "^(?:@[A-Za-z0-9][\\w.-]*(?:/[A-Za-z0-9][\\w.-]*)+|https?://[^\\s/?#@]+(?:/[^\\s?#]*)?)$"
+          },
+          "version": {
+            "description": "The version that the registry gives this component. Nothing writes it yet.",
+            "type": "string",
+            "minLength": 1
+          },
+          "commit": {
+            "description": "The full id of the commit of the registry. Nothing writes it yet.",
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+          }
         }
       }
     },

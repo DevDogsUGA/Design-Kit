@@ -201,7 +201,10 @@ export function createCli(
   program
     .command("add")
     .description("Add shadcn components and their stories as drafts.")
-    .argument("<component...>", "shadcn names, namespaced names, or URLs.")
+    .argument(
+      "<component...>",
+      "shadcn names, namespaced names, addresses, or JSON files such as ./button.json.",
+    )
     .option(
       "--with-story-deps",
       "Also add the components that a story imports, as drafts.",

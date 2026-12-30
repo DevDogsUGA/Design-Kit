@@ -21,6 +21,7 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import {
+  COMPONENT_SOURCE,
   type DesignKitConfig,
   DesignKitConfigError,
   readDesignKitConfig,
@@ -98,10 +99,26 @@ export interface AddDeps {
 interface RequestedComponent {
   /** What the user typed, and what shadcn receives. */
   spec: string;
-  /** File name without its extension. Null for a URL. */
+  /** File name without its extension. Null for a URL and a JSON file. */
   name: string | null;
   /** True for a name from shadcn's own registry. */
   plain: boolean;
+}
+
+/** What design-kit.json gets for a component. */
+type RecordedSource =
+  | { kind: "shadcn" }
+  | { kind: "registry"; source: string }
+  | { kind: "file" }
+  /** The address can hold a token, so there is no record. */
+  | { kind: "secret"; address: string };
+
+function readSource({ spec, plain }: RequestedComponent): RecordedSource {
+  if (plain) return { kind: "shadcn" };
+  if (COMPONENT_SOURCE.test(spec)) return { kind: "registry", source: spec };
+  if (!URL.canParse(spec)) return { kind: "file" };
+  const { origin, pathname } = new URL(spec);
+  return { kind: "secret", address: origin + pathname };
 }
 
 interface NewComponent {
@@ -267,7 +284,7 @@ async function add(
       ...invalid.map((spec) =>
         errorDiagnostic(
           "add.invalid-name",
-          `"${spec}" is not a component name. Use a shadcn name such as "button", a namespaced name such as "@acme/button", a URL, or the file name of a draft or of a ui component in storyCoverage.exclude.`,
+          `"${spec}" is not a component name. Use a shadcn name such as "button", a namespaced name such as "@acme/button", a URL, a JSON file such as "./button.json", or the file name of a draft or of a ui component in storyCoverage.exclude.`,
         ),
       ),
     );
@@ -449,6 +466,12 @@ class AddRun {
   readonly #log: (message: string) => void;
   /** Hashes of the files as shadcn wrote them, by component name. */
   readonly #hashes = new Map<string, string>();
+  /** Where the components in `#hashes` came from. */
+  readonly #sources = new Map<string, RecordedSource>();
+  /** True after an item from another source than shadcn wrote a component. */
+  #wroteOther = false;
+  /** Of the last run for such an item. */
+  #lastOutput: CommandOutput | null = null;
   /** Imports that already have an `add.unresolved-package` warning. */
   readonly #unresolved = new Set<string>();
   /**
@@ -509,10 +532,19 @@ class AddRun {
     withoutStory: Iterable<string>,
   ): Promise<void> {
     const added: NewComponent[] = [];
-    // Separate runs show which files came from shadcn's own registry.
-    for (const plain of [true, false]) {
-      const batch = install.filter((component) => component.plain === plain);
-      if (batch.length > 0) added.push(...(await this.#install(batch, plain)));
+    const plain = install.filter((component) => component.plain);
+    if (plain.length > 0) added.push(...(await this.#install(plain, true)));
+    // Separate runs show which files came from which source.
+    const others = install.filter((component) => !component.plain);
+    for (const component of others) {
+      added.push(...(await this.#install([component], false)));
+      // An earlier item can already have brought it along.
+      const { name } = component;
+      if (name !== null && this.#hashes.has(name))
+        this.#sources.set(name, readSource(component));
+    }
+    if (others.length > 0 && !this.#wroteOther) {
+      throw shadcnFailure(others, this.#lastOutput);
     }
 
     if (this.#options.stories) {
@@ -564,28 +596,25 @@ class AddRun {
     // shadcn also exits 0 when it wrote nothing, so check the disk too.
     const existing = new Set(protectedFiles.map(([file]) => file));
     let written = listFiles(draft).filter((file) => !existing.has(file));
-    const missing = components.filter(({ name, plain: isPlain }) =>
-      isPlain
-        ? !written.includes(join(draft, `${name}.tsx`))
-        : !written.some((file) => file.endsWith(".tsx")),
+    // Another item of the same command can have written the files of this one, so
+    // `execute` checks those of other sources after the last run.
+    const missing = components.filter(
+      ({ name, plain: isPlain }) =>
+        isPlain && !written.includes(join(draft, `${name}.tsx`)),
     );
     if (failed(output) || missing.length > 0) {
-      const names = (missing.length > 0 ? missing : components)
-        .map(({ spec }) => spec)
-        .join(", ");
-      throw new CommandFailure(
-        3,
-        errorDiagnostic(
-          "add.shadcn-failed",
-          `shadcn did not add ${names}.\n${describeOutput(output)}`,
-        ),
-      );
+      throw shadcnFailure(missing.length > 0 ? missing : components, output);
+    }
+    if (!plain) {
+      this.#lastOutput = output;
+      this.#wroteOther ||= written.some((file) => file.endsWith(".tsx"));
     }
 
-    if (plain) {
-      for (const file of written.filter((path) => this.#isComponent(path))) {
-        this.#hashes.set(componentName(file), sha256(readFileSync(file)));
-      }
+    const [first] = components;
+    for (const file of written.filter((path) => this.#isComponent(path))) {
+      const name = componentName(file);
+      this.#hashes.set(name, sha256(readFileSync(file)));
+      if (first) this.#sources.set(name, readSource(first));
     }
     for (const [file, bytes] of protectedFiles) {
       if (!existsSync(file) || !readFileSync(file).equals(bytes)) {
@@ -1080,8 +1109,36 @@ class AddRun {
   #recordHashes(): void {
     if (this.#hashes.size === 0) return;
     const upstreamComponents = { ...this.#config.upstreamComponents };
+    const withoutRecord = new Map<string, string[]>();
     for (const [name, hash] of this.#hashes) {
-      upstreamComponents[name] = { hash, shadcnVersion: SHADCN_VERSION };
+      const from = this.#sources.get(name) ?? { kind: "shadcn" };
+      const record = { hash, shadcnVersion: SHADCN_VERSION };
+      switch (from.kind) {
+        case "shadcn":
+          upstreamComponents[name] = record;
+          break;
+        case "registry":
+          upstreamComponents[name] = { ...record, source: from.source };
+          break;
+        case "file":
+          upstreamComponents[name] = { ...record, source: null };
+          break;
+        case "secret":
+          // An older record would name another source.
+          delete upstreamComponents[name];
+          withoutRecord.set(from.address, [
+            ...(withoutRecord.get(from.address) ?? []),
+            name,
+          ]);
+      }
+    }
+    for (const [address, names] of withoutRecord) {
+      this.#result.diagnostics.push({
+        id: "add.source-not-recorded",
+        severity: "info",
+        message: `The address ${address} came with a user, a query or a fragment, which can hold a token. So design-kit.json does not say where ${names.join(", ")} came from, and update cannot compare it.`,
+        file: "design-kit.json",
+      });
     }
     writeDesignKitConfig(this.#paths.appDir, {
       ...this.#config,
@@ -1152,6 +1209,20 @@ class AddRun {
   }
 }
 
+function shadcnFailure(
+  components: readonly RequestedComponent[],
+  output: CommandOutput | null,
+): CommandFailure {
+  const names = components.map(({ spec }) => spec).join(", ");
+  return new CommandFailure(
+    3,
+    errorDiagnostic(
+      "add.shadcn-failed",
+      `shadcn did not add ${names}.${output ? `\n${describeOutput(output)}` : ""}`,
+    ),
+  );
+}
+
 /** Custom properties that a stylesheet declares, in source order. */
 function themeTokens(css: string): string[] {
   const tokens = new Set<string>();
@@ -1167,6 +1238,10 @@ function parseComponent(spec: string): RequestedComponent | null {
     return { spec, name: basename(spec), plain: false };
   }
   if (/^https?:\/\/\S+$/.test(spec) && URL.canParse(spec)) {
+    return { spec, name: null, plain: false };
+  }
+  // shadcn reads such a path from the folder of the app.
+  if (/^[^-].*\.json$/.test(spec) && !URL.canParse(spec)) {
     return { spec, name: null, plain: false };
   }
   return null;

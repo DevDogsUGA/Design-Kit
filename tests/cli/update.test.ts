@@ -874,6 +874,86 @@ describe("components", () => {
     });
   });
 
+  const from = (source: string | null, text = recorded) => ({
+    ...entry(text),
+    source,
+  });
+
+  it("asks each source for its component, and keeps the source", async () => {
+    const address = "https://acme.test/r/list.json";
+    writeConfig({
+      upstreamComponents: {
+        button: entry(recorded),
+        hero: { ...from("@acme/hero"), version: "1.0.0" },
+        list: from(address),
+      },
+    });
+    for (const name of ["button", "hero", "list"])
+      write(`${paths.draft}/${name}.tsx`, recorded);
+    const deps = fetches(changed);
+    const result = await update({ applyComponents: true }, deps);
+    expect(result).toMatchObject({ exitCode: 0 });
+    expect(deps.fetchUpstream.mock.calls).toEqual([
+      ["button", app, "button"],
+      ["hero", app, "@acme/hero"],
+      ["list", app, address],
+    ]);
+    const next = { hash: sha256(changed), shadcnVersion: "4.24.1" };
+    expect(readDesignKitConfig(app).upstreamComponents).toEqual({
+      button: next,
+      hero: { ...next, source: "@acme/hero" },
+      list: { ...next, source: address },
+    });
+  });
+
+  it("goes on when one registry does not answer", async () => {
+    writeConfig({
+      upstreamComponents: {
+        hero: from("@acme/hero"),
+        button: entry(recorded),
+      },
+    });
+    write(`${paths.draft}/hero.tsx`, recorded);
+    write(file, recorded);
+    const result = await update(
+      { applyComponents: true },
+      {
+        fetchUpstream: async (_name, _app, spec) => {
+          if (spec === "@acme/hero") throw new Error("No answer");
+          return changed;
+        },
+      },
+    );
+    expect(result).toMatchObject({ ok: false, exitCode: 3 });
+    expect(updateDiagnostics(result)).toEqual([
+      expect.objectContaining({
+        id: "update.component-check-failed",
+        message: "@acme/hero did not return the source of hero. No answer",
+      }),
+    ]);
+    expect(read(file)).toBe(changed);
+  });
+
+  it("does not compare a component from a local file", async () => {
+    writeConfig({ upstreamComponents: { button: from(null) } });
+    write(file, recorded);
+    const deps = fetches(changed);
+    const result = await update({ applyComponents: true }, deps);
+    expect(deps.fetchUpstream).not.toHaveBeenCalled();
+    expect(result.exitCode).toBe(0);
+    expect(updateDiagnostics(result)).toEqual([
+      {
+        id: "update.component-without-source",
+        severity: "info",
+        message: "button came from a local file, so update cannot compare it.",
+        file,
+      },
+    ]);
+    expect(readDesignKitConfig(app).upstreamComponents).toEqual({
+      button: from(null),
+    });
+  });
+
   it("finds an approved component and skips a deleted one", async () => {
     write(`${paths.ui}/button.tsx`, recorded);
     writeConfig({
@@ -1396,7 +1476,7 @@ describe("components", () => {
         "--cwd",
         staged,
       ],
-      { cwd: app },
+      { cwd: app, timeout: 180_000 },
     ]);
     expect(staged.startsWith(app)).toBe(false);
     expect(existsSync(staged)).toBe(false);

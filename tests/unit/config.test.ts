@@ -42,6 +42,13 @@ const withPath = (key: string, value: unknown) => ({
   paths: { ...createConfig().paths, [key]: value },
 });
 
+const withUpstream = (entry: Record<string, unknown>) => ({
+  ...createConfig(),
+  upstreamComponents: {
+    button: { hash: HASH, shadcnVersion: "4.24.1", ...entry },
+  },
+});
+
 /** One of each release, with every key that its own tests had. */
 const old = {
   "0.1.0": {
@@ -123,6 +130,17 @@ const valid: [name: string, config: unknown][] = [
     },
   ],
   ["telemetry turned on", { ...createConfig(), disableTelemetry: false }],
+  ...[
+    { source: "@acme/button" },
+    { source: "@acme/kit/button" },
+    { source: "https://acme.test/r/@scope/button.json" },
+    { source: "http://localhost:4000/button.json" },
+    { source: null },
+    { source: "@acme/button", version: "1.2.0", commit: "a".repeat(40) },
+  ].map((entry): [string, unknown] => [
+    `an upstream component with ${JSON.stringify(entry)}`,
+    withUpstream(entry),
+  ]),
   ...(["npm", "pnpm", "yarn", "bun"] as const).map(
     (packageManager): [string, unknown] => [
       `packageManager ${packageManager}`,
@@ -338,6 +356,25 @@ const invalid: [name: string, config: unknown, error: string][] = [
     "an upstream component without a version",
     { ...createConfig(), upstreamComponents: { button: { hash: HASH } } },
     'upstreamComponents["button"].shadcnVersion is missing',
+  ],
+  ...[
+    ...["https://acme.test/button.json?token=1", "https://acme.test/a.json#t"],
+    ...["https://me:secret@acme.test/a.json", "https://acme.test?token=1"],
+    ...["./button.json", "button", "", 1, "file:///button.json"],
+  ].map((source): [string, unknown, string] => [
+    `an upstream component with the source ${JSON.stringify(source)}`,
+    withUpstream({ source }),
+    'upstreamComponents["button"].source must be null',
+  ]),
+  [
+    "an upstream component with an empty version",
+    withUpstream({ version: "" }),
+    'upstreamComponents["button"].version must be a version',
+  ],
+  [
+    "an upstream component with a short commit",
+    withUpstream({ commit: "6f021b6" }),
+    'upstreamComponents["button"].commit must be the full id',
   ],
   [
     "a disableTelemetry string",

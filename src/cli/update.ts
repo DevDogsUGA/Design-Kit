@@ -97,8 +97,15 @@ export interface UpdateDeps {
   terminal?: TerminalState;
   confirm?: ConfirmFn;
   stderr?: (text: string) => void;
-  /** Returns a component exactly as shadcn writes it for `add`. */
-  fetchUpstream?: (name: string, appDir: string) => Promise<string>;
+  /**
+   * Returns a component exactly as shadcn writes it for `add`. `spec` is what
+   * `add` got for it.
+   */
+  fetchUpstream?: (
+    name: string,
+    appDir: string,
+    spec: string,
+  ) => Promise<string>;
 }
 
 /**
@@ -316,9 +323,10 @@ async function syncComponents(
     : null;
   const fetchUpstream =
     deps.fetchUpstream ??
-    ((name) => fetchWithShadcn(name, appDir, config, deps.run ?? runCommand));
+    ((name, _appDir, spec) =>
+      fetchWithShadcn(name, spec, appDir, config, deps.run ?? runCommand));
 
-  for (const [name, { hash }] of Object.entries(
+  for (const [name, { hash, source }] of Object.entries(
     config.upstreamComponents ?? {},
   )) {
     const path = [ui, draft]
@@ -328,14 +336,25 @@ async function syncComponents(
       result.skipped.push({ path: name, reason: "missing" });
       continue;
     }
+    if (source === null) {
+      result.diagnostics.push({
+        id: "update.component-without-source",
+        severity: "info",
+        message: `${name} came from a local file, so update cannot compare it.`,
+        file: path,
+      });
+      continue;
+    }
+    const spec = source ?? name;
+    const origin = source ?? "shadcn";
 
     let upstream: string;
     try {
-      upstream = await fetchUpstream(name, appDir);
+      upstream = await fetchUpstream(name, appDir, spec);
     } catch (error) {
       failedResult(result, 3, {
         id: "update.component-check-failed",
-        message: `shadcn did not return the source of ${name}. ${errorMessage(error)}`,
+        message: `${origin} did not return the source of ${name}. ${errorMessage(error)}`,
         file: path,
       });
       result.ok = false;
@@ -370,7 +389,7 @@ async function syncComponents(
       result.diagnostics.push({
         id: "update.component-unresolved-dependency",
         severity: options.applyComponents ? "error" : "warning",
-        message: `shadcn updated ${name} to import unapproved component(s) (${missing}), so update did not write a draft import into ${path}. Promote ${missing} first.`,
+        message: `${origin} updated ${name} to import unapproved component(s) (${missing}), so update did not write a draft import into ${path}. Promote ${missing} first.`,
         file: path,
       });
       continue;
@@ -422,14 +441,14 @@ async function syncComponents(
         local,
         next,
         "yours",
-        `shadcn ${SHADCN_VERSION}`,
+        source ?? `shadcn ${SHADCN_VERSION}`,
       ),
     );
     result.skipped.push({ path, reason: "modified" });
     result.diagnostics.push({
       id: "update.component-upstream-changed",
       severity: "warning",
-      message: `shadcn changed ${name}, and the local file has edits or an import that the update would point at another file. Port the upstream change by hand. The diff is on stderr.`,
+      message: `${origin} changed ${name}, and the local file has edits or an import that the update would point at another file. Port the upstream change by hand. The diff is on stderr.`,
       file: path,
     });
   }
@@ -441,9 +460,15 @@ function recordUpstream(
   name: string,
   source: string,
 ): void {
+  const from = config.upstreamComponents?.[name]?.source;
   config.upstreamComponents = {
     ...config.upstreamComponents,
-    [name]: { hash: sha256(source), shadcnVersion: SHADCN_VERSION },
+    // A version and a commit would be those of the old text.
+    [name]: {
+      hash: sha256(source),
+      shadcnVersion: SHADCN_VERSION,
+      ...(from !== undefined && { source: from }),
+    },
   };
 }
 
@@ -744,10 +769,13 @@ function parentFolder(path: string): string {
 /**
  * Runs the shadcn command of `add` in a temporary copy of the project's config
  * and returns the file that shadcn wrote. The copy has no components, so the
- * same upstream source always gives the same bytes.
+ * same upstream source always gives the same bytes. `spec` can bring more files
+ * than the one of `name`. Nothing can answer a question of shadcn, and a registry
+ * that does not answer in time counts as one that failed.
  */
 async function fetchWithShadcn(
   name: string,
+  spec: string,
   appDir: string,
   config: DesignKitConfig,
   run: RunCommandFn,
@@ -764,7 +792,7 @@ async function fetchWithShadcn(
       `shadcn@${SHADCN_VERSION}`,
       [
         "add",
-        name,
+        spec,
         "--path",
         draft,
         "--yes",
@@ -775,7 +803,10 @@ async function fetchWithShadcn(
     );
     // `yarn dlx` needs the Yarn version of the project, so this starts in the
     // app. shadcn itself works only in the folder after --cwd.
-    const output = await run(command, args, { cwd: appDir });
+    const output = await run(command, args, {
+      cwd: appDir,
+      timeout: FETCH_TIMEOUT_MS,
+    });
     const file = join(stagedApp, draft, `${name}.tsx`);
     // shadcn can exit 0 without writing anything.
     if (output.exitCode !== 0 || !existsSync(file)) {
@@ -788,6 +819,9 @@ async function fetchWithShadcn(
     rmSync(tempDir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
+
+/** The first run also downloads shadcn. */
+const FETCH_TIMEOUT_MS = 180_000;
 
 /** Files in the app folder that shadcn reads to detect the project. */
 const STAGED_FILE =

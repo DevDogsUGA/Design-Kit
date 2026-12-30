@@ -380,8 +380,13 @@ describe("shadcn command", () => {
       `${DRAFT}/fancy-card.tsx`,
     ]);
     expect(fetch).not.toHaveBeenCalled();
-    // The hash is for shadcn's own registry, so `update` can check it by name.
-    expect(readDesignKitConfig(dir).upstreamComponents).toBeUndefined();
+    expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+      "fancy-card": {
+        hash: sha256(component("fancy-card")),
+        shadcnVersion: SHADCN_VERSION,
+        source: url,
+      },
+    });
 
     const empty = await add("https://example.com/none.json", {
       runCommand: fakeCommands({}),
@@ -397,9 +402,94 @@ describe("shadcn command", () => {
     const result = await add(["@acme/hero", "button"], { runCommand: run });
     expect(result.exitCode).toBe(0);
     expect(run).toHaveBeenCalledTimes(2);
-    expect(Object.keys(readDesignKitConfig(dir).upstreamComponents!)).toEqual([
-      "button",
+    expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+      button: recordOf("button"),
+      hero: { ...recordOf("hero"), source: "@acme/hero" },
+    });
+  });
+
+  const recordOf = (name: string) => ({
+    hash: sha256(component(name)),
+    shadcnVersion: SHADCN_VERSION,
+  });
+
+  it("records what each item brought, by the item that a person asked for", async () => {
+    const url = "https://example.com/r/list.json";
+    const items = {
+      "@acme/hero": {
+        "hero.tsx": component("hero"),
+        "badge.tsx": component("badge"),
+        "logo.tsx": component("logo"),
+      },
+      // shadcn writes no file again that is already the same.
+      "@acme/badge": {},
+      [url]: { "list.tsx": component("list"), "logo.tsx": "// Another.\n" },
+    };
+    const result = await add(Object.keys(items), {
+      runCommand: fakeCommands(items),
+    });
+    expect(result).toMatchObject({ exitCode: 0, diagnostics: [] });
+    expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+      hero: { ...recordOf("hero"), source: "@acme/hero" },
+      badge: { ...recordOf("badge"), source: "@acme/badge" },
+      logo: { ...recordOf("logo"), source: "@acme/hero" },
+      list: { ...recordOf("list"), source: url },
+    });
+  });
+
+  it.each([
+    ["https://example.com/r/hero.json?token=secret", "/r/hero.json"],
+    ["https://example.com/r/hero.json#secret", "/r/hero.json"],
+    ["https://me:secret@example.com/r/hero.json", "/r/hero.json"],
+    ["https://example.com?token=secret", "/"],
+  ])("records nothing for %s and says so", async (url, path) => {
+    write("design-kit.json", {
+      ...(JSON.parse(read("design-kit.json")) as object),
+      // The file of this one is gone.
+      upstreamComponents: { hero: recordOf("hero"), card: recordOf("card") },
+    });
+    const result = await add(url, {
+      runCommand: fakeCommands({ [url]: { "hero.tsx": component("hero") } }),
+    });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      diagnostics: [
+        {
+          id: "add.source-not-recorded",
+          severity: "info",
+          message: expect.stringContaining(`https://example.com${path} came`),
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain("secret");
+    expect(read("design-kit.json")).not.toContain("secret");
+    expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+      card: recordOf("card"),
+    });
+  });
+
+  it("records a local file without a source", async () => {
+    const file = "./registry/hero.json";
+    const run = fakeCommands({ [file]: { "hero.tsx": component("hero") } });
+    expect((await add(file, { runCommand: run })).exitCode).toBe(0);
+    expect(commandLines(run)[0]).toContain(`add ${file} --path`);
+    expect(readDesignKitConfig(dir).upstreamComponents).toEqual({
+      hero: { ...recordOf("hero"), source: null },
+    });
+  });
+
+  it("refuses the same name from a second registry", async () => {
+    const run = fakeCommands({
+      "@acme/hero": { "hero.tsx": component("hero") },
+      "@other/hero": { "hero.tsx": "// Another.\n" },
+    });
+    await add("@acme/hero", { runCommand: run });
+    const before = readTree();
+    const result = await add("@other/hero", { runCommand: notCalled() });
+    expect(result.skipped).toEqual([
+      { path: `${DRAFT}/hero.tsx`, reason: "draft-exists" },
     ]);
+    expect(readTree()).toEqual(before);
   });
 });
 

@@ -69,8 +69,8 @@ export interface DesignKitConfig {
   };
   /** SHA-256 hashes of template files written by init/update so untouched wrappers can update safely. */
   templateHashes?: Record<string, string>;
-  /** Recorded upstream shadcn component hashes from add/update for noise-free upstream change detection. */
-  upstreamComponents?: Record<string, { hash: string; shadcnVersion: string }>;
+  /** Where each component came from, by the name of its file. */
+  upstreamComponents?: Record<string, UpstreamComponent>;
   /** True turns off Storybook telemetry in the generated .storybook/main.ts. */
   disableTelemetry?: boolean;
   /**
@@ -78,6 +78,24 @@ export interface DesignKitConfig {
    * a `packageManager` field in package.json. Both of those win over it.
    */
   packageManager?: PackageManager;
+}
+
+/** What `add` and `update` know about the origin of a component. */
+export interface UpstreamComponent {
+  /** SHA-256 of the file as shadcn wrote it, before any change to its imports. */
+  hash: string;
+  /** The version of shadcn that wrote it. */
+  shadcnVersion: string;
+  /**
+   * What a person gave to `add`: "@acme/button" or an address. It has no user, no
+   * query and no fragment, because those can hold a token. Missing for shadcn's own
+   * registry, as in every config before 0.7.0. Null for a local file.
+   */
+  source?: string | null;
+  /** The version that the registry gives this component. Nothing writes it yet. */
+  version?: string;
+  /** The commit of the registry. Nothing writes it yet. */
+  commit?: string;
 }
 
 /** Paths are relative to design-kit.json and use forward slashes. */
@@ -589,6 +607,11 @@ function checkTemplateHashes(hashes: unknown, errors: string[]): void {
   }
 }
 
+/** "@acme/button", or an address without a user, a query and a fragment. */
+export const COMPONENT_SOURCE =
+  /^(?:@[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)+|https?:\/\/[^\s/?#@]+(?:\/[^\s?#]*)?)$/;
+const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 function checkUpstreamComponents(components: unknown, errors: string[]): void {
   if (!isRecord(components)) {
     errors.push("upstreamComponents must be an object.");
@@ -602,12 +625,28 @@ function checkUpstreamComponents(components: unknown, errors: string[]): void {
     }
     checkKeys(entry, `${label}.`, errors, {
       required: ["hash", "shadcnVersion"],
+      optional: ["source", "version", "commit"],
     });
     if ("hash" in entry && !matches(entry.hash, SHA_256)) {
       errors.push(`${label}.hash must be a lowercase SHA-256 hash.`);
     }
     if ("shadcnVersion" in entry && !matches(entry.shadcnVersion, /[^]/)) {
       errors.push(`${label}.shadcnVersion must be a version.`);
+    }
+    if (
+      "source" in entry &&
+      entry.source !== null &&
+      !matches(entry.source, COMPONENT_SOURCE)
+    ) {
+      errors.push(
+        `${label}.source must be null, a name such as "@acme/button", or an address without a user, a query and a fragment.`,
+      );
+    }
+    if ("version" in entry && !matches(entry.version, /[^]/)) {
+      errors.push(`${label}.version must be a version.`);
+    }
+    if ("commit" in entry && !matches(entry.commit, FULL_COMMIT)) {
+      errors.push(`${label}.commit must be the full id of a commit.`);
     }
   }
 }

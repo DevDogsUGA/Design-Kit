@@ -88,7 +88,10 @@ export interface SharedCliOptions {
 }
 
 export interface AddOptions extends SharedCliOptions {
-  /** shadcn names, namespaced names such as "@acme/button", or URLs. */
+  /**
+   * shadcn names, namespaced names such as "@acme/button", addresses, or JSON
+   * files such as "./button.json", which start at the app.
+   */
   components: readonly string[];
   /** Also install the components that a registry story imports, as drafts. */
   withStoryDeps: boolean;

@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -85,6 +86,7 @@ import {
   missingFor,
   missingTexts,
 } from "../review/file-changes";
+import { stopTree } from "../review/child-server";
 import { fileAt } from "../review/repository";
 import type { ItemSources } from "../review/sources";
 import { readStorySources } from "../review/story-files";
@@ -2399,7 +2401,7 @@ export type RunCommandFn = (
     cwd: string;
     /** Also copy the child's output to stderr while it runs. */
     echo?: boolean;
-    /** Stops the child after this many milliseconds. */
+    /** Stops the child, and all that it started, after this many milliseconds. */
     timeout?: number;
   },
 ) => Promise<CommandOutput>;
@@ -2407,6 +2409,10 @@ export type RunCommandFn = (
 /**
  * Runs a command with stdin closed. The child never writes to this process's
  * stdout, which holds only the command result.
+ *
+ * With a time limit the child leads its own process group. `pnpm dlx` starts
+ * another process that keeps the output open after pnpm itself has ended.
+ * Ctrl+C does not reach that group, so this passes the signal on.
  */
 export const runCommand: RunCommandFn = (
   command,
@@ -2416,11 +2422,20 @@ export const runCommand: RunCommandFn = (
   new Promise((done) => {
     const child = spawn(command, [...args], {
       cwd,
-      timeout,
+      detached: timeout !== undefined && process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
+    });
+    const closed = new Promise<string>((close) => {
+      child.on("close", () => close("closed"));
     });
     let stdout = "";
     let stderr = "";
+    const release =
+      timeout === undefined
+        ? () => {}
+        : limitTime(child, closed, timeout, () => {
+            stderr += `\nIt did not end in ${timeout / 1000} seconds.`;
+          });
     child.stdout?.setEncoding("utf8").on("data", (text: string) => {
       stdout += text;
       if (echo) process.stderr.write(text);
@@ -2429,11 +2444,44 @@ export const runCommand: RunCommandFn = (
       stderr += text;
       if (echo) process.stderr.write(text);
     });
-    child.on("error", (error) =>
-      done({ exitCode: 127, stdout, stderr: `${stderr}${error.message}` }),
-    );
-    child.on("close", (code) => done({ exitCode: code ?? 1, stdout, stderr }));
+    child.on("error", (error) => {
+      release();
+      done({ exitCode: 127, stdout, stderr: `${stderr}${error.message}` });
+    });
+    child.on("close", (code) => {
+      release();
+      done({ exitCode: code ?? 1, stdout, stderr });
+    });
   });
+
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/** Returns a function that lifts the limit. */
+function limitTime(
+  child: ChildProcess,
+  closed: Promise<string>,
+  timeout: number,
+  onTimeout: () => void,
+): () => void {
+  const timer = setTimeout(() => {
+    onTimeout();
+    void stopTree(child, closed);
+  }, timeout);
+  const onSignal = (signal: NodeJS.Signals) => {
+    release();
+    void stopTree(child, closed).then(() => {
+      // Without another listener the signal ends this process, as it would have.
+      if (process.listenerCount(signal) === 0)
+        process.kill(process.pid, signal);
+    });
+  };
+  const release = () => {
+    clearTimeout(timer);
+    for (const signal of STOP_SIGNALS) process.off(signal, onSignal);
+  };
+  for (const signal of STOP_SIGNALS) process.on(signal, onSignal);
+  return release;
+}
 
 export function combinedOutput({ stdout, stderr }: CommandOutput): string {
   return [stdout, stderr]
