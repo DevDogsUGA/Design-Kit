@@ -1,10 +1,18 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { runInNewContext } from "node:vm";
 import type { Decorator } from "@storybook/react-vite";
 import { createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { create, themes } from "storybook/theming/create";
+import type { ts as TypeScript } from "ts-morph";
 import {
   build,
   createServer,
@@ -28,6 +36,7 @@ import {
   tagBadgeConfig,
 } from "../../src/storybook/index";
 import pkg from "../../package.json";
+import { fileExports, loadTs, parseSource } from "../../src/core/stories";
 import Link, { type LinkProps } from "../../src/storybook/next-link";
 import * as navigation from "../../src/storybook/next-navigation";
 import { toViteAlias } from "../../src/storybook/vite";
@@ -96,16 +105,109 @@ describe("tagBadgeConfig", () => {
     ]);
   });
 
-  it("is registered in front of the addon's default badges", async () => {
+  it("registers the status badges before the installed addon's badges, with the same labels and colors", async () => {
     registerTagBadges();
     await vi.waitFor(() => expect(mocks.setConfig).toHaveBeenCalledOnce());
     const [call] = mocks.setConfig.mock.calls;
-    expect(call?.[0]?.tagBadges.slice(0, 4)).toEqual([
-      ...tagBadgeConfig,
-      { tags: "new", badge: { text: "New", style: "green" } },
-    ]);
+    const badges = call?.[0]?.tagBadges;
+    expect(badges.slice(0, tagBadgeConfig.length)).toEqual(tagBadgeConfig);
+    const defaultBadges = badges.slice(tagBadgeConfig.length);
+    const entry = new URL(
+      import.meta.resolve("storybook-addon-tag-badges/manager-helpers"),
+    );
+    const { reExports } = fileExports(
+      readFileSync(entry, "utf8"),
+      entry.pathname,
+    );
+    const specifier = reExports.find(
+      ({ name }) => name === "defaultConfig",
+    )?.specifier;
+    if (!specifier) throw new Error("The addon does not export defaultConfig.");
+    const installed = new URL(specifier, entry);
+    const expected = readBadgeDefaults(readFileSync(installed, "utf8"));
+    const cases = [
+      "new",
+      "alpha",
+      "beta",
+      "rc",
+      "experimental",
+      "deprecated",
+      "outdated",
+      "danger",
+      "code-only",
+      "v:0.2.1",
+      "version:2.0.0",
+    ];
+    const labels = (entries: unknown) => {
+      if (!Array.isArray(entries))
+        throw new Error("Expected an array of badges.");
+      return entries.map((entry: unknown) => {
+        if (
+          typeof entry !== "object" ||
+          entry === null ||
+          !("tags" in entry) ||
+          !("badge" in entry)
+        )
+          throw new Error("Expected a badge and its tags.");
+        const { tags, badge } = entry;
+        if (typeof badge !== "function") return { tags, badge };
+        const matching = cases.filter(
+          (tag) =>
+            Array.isArray(tags) &&
+            tags.some(
+              (value: unknown) =>
+                value === tag ||
+                (typeof value === "object" &&
+                  value !== null &&
+                  "prefix" in value &&
+                  value.prefix === tag.split(":")[0]),
+            ),
+        );
+        return {
+          tags,
+          badge: Object.fromEntries(
+            matching.map((tag) => [
+              tag,
+              badge({
+                tag,
+                getTagSuffix: (text: string) => text.split(":")[1] ?? null,
+              }),
+            ]),
+          ),
+        };
+      });
+    };
+    expect(labels(defaultBadges)).toEqual(labels(expected));
   });
 });
+
+/** Reads the addon's pure badge definitions without starting its manager UI. */
+function readBadgeDefaults(text: string): unknown {
+  const ts = loadTs();
+  const source = parseSource(ts, text, "badges.js");
+  const variables = new Map<string, TypeScript.Expression>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const { name, initializer } of statement.declarationList.declarations)
+      if (ts.isIdentifier(name) && initializer)
+        variables.set(name.text, initializer);
+  }
+  const definitions: string[] = [];
+  const seen = new Set<string>();
+  function include(name: string) {
+    const value = variables.get(name);
+    if (!value || seen.has(name)) return;
+    seen.add(name);
+    function scan(node: TypeScript.Node) {
+      if (ts.isIdentifier(node)) include(node.text);
+      ts.forEachChild(node, scan);
+    }
+    scan(value);
+    definitions.push(`const ${name} = ${value.getText(source)};`);
+  }
+  include("defaultConfig");
+  return runInNewContext(`${definitions.join("\n")}\ndefaultConfig;`);
+}
 
 const plugin = (name: string): Plugin => ({ name });
 const names = (plugins: Plugin[]) => plugins.map(({ name }) => name);
