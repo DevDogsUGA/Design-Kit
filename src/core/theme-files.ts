@@ -422,28 +422,70 @@ export function resolveThemeCssEntries(
   return ordered;
 }
 
+const TAILWIND_RULES = new Set([
+  "apply",
+  "config",
+  "custom-variant",
+  "plugin",
+  "source",
+  "tailwind",
+  "theme",
+  "utility",
+  "variant",
+]);
+
+/** True when a stylesheet directly uses Tailwind CSS. */
+export function namesTailwind(root: postcss.Root): boolean {
+  let found = false;
+  root.walkAtRules((node) => {
+    const name = node.name.toLowerCase();
+    const specifier =
+      name === "import" || name === "reference"
+        ? parseImport(node.params)?.specifier
+        : undefined;
+    if (
+      TAILWIND_RULES.has(name) ||
+      (specifier !== undefined && /^tailwindcss(?:[/?#]|$)/.test(specifier))
+    ) {
+      found = true;
+      return false;
+    }
+  });
+  return found;
+}
+
 /**
- * True when a file that `resolveThemeCssEntries` finds loads Tailwind CSS, also
- * in an import with `layer` or a condition. Throws for a file that is missing or
- * is not CSS.
+ * Finds Tailwind CSS in a theme and the sheets it imports or references.
+ * References affect detection only. They do not add rules to the theme.
  */
 export function importsTailwind(
   cssFiles: readonly string[],
   rootDir: string,
 ): boolean {
-  return resolveThemeCssEntries(cssFiles, rootDir).some(({ path }) =>
-    postcss.parse(readFileSync(path, "utf8")).nodes.some((node) => {
-      if (node.type !== "atrule") return false;
-      const name = node.name.toLowerCase();
-      if (name === "tailwind") return true;
-      const specifier =
-        name === "import" ? parseImport(node.params)?.specifier : undefined;
-      return (
-        specifier !== undefined &&
-        /^tailwindcss(?:\/|$)/.test(withoutQuery(specifier))
-      );
-    }),
+  const files = new Set(
+    cssFiles.map((file) => canonicalPath(resolve(rootDir, file))),
   );
+  for (const path of files) {
+    if (files.size > MAX_ENTRIES) return true;
+    const root = postcss.parse(readFileSync(path, "utf8"), { from: path });
+    if (namesTailwind(root)) return true;
+    let unclear = false;
+    root.walkAtRules(/^(import|reference)$/i, (node) => {
+      const specifier = parseImport(node.params)?.specifier;
+      if (specifier && isIgnoredPackageSpecifier(specifier)) return;
+      if (specifier && !isUrlSpecifier(specifier)) {
+        const target = resolveImportTarget(path, specifier);
+        if (target) {
+          files.add(canonicalPath(target.path));
+          return;
+        }
+      }
+      unclear = true;
+      return false;
+    });
+    if (unclear) return true;
+  }
+  return false;
 }
 
 /**

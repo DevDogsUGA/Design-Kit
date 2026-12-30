@@ -75,6 +75,42 @@ it.each<[name: string, path: string, text: string]>([
   expect(answer()).toBe(true);
 });
 
+it("keeps the rules when workspace tooling provides Tailwind and the theme references it", () => {
+  write(
+    "packages/tooling/package.json",
+    '{ "name": "@workspace/tooling", "dependencies": { "tailwindcss": "catalog:" } }',
+  );
+  write(
+    "apps/site/package.json",
+    '{ "dependencies": { "@workspace/tooling": "workspace:*" } }',
+  );
+  write(
+    "apps/site/src/app.css",
+    '@reference "tailwindcss";\np { @apply font-bold; }',
+  );
+  expect(answer()).toBe(true);
+});
+
+it("follows a reference to a stylesheet that imports Tailwind", () => {
+  write("apps/site/src/app.css", '@reference "./tokens.css";');
+  write("apps/site/src/tokens.css", '@import "tailwindcss/theme.css";');
+  expect(answer()).toBe(true);
+  write("apps/site/src/tokens.css", ":root { --ink: black; }");
+  expect(answer()).toBe(false);
+});
+
+it.each([
+  '@plugin "./typography.js";',
+  '@config "./tailwind.config.js";',
+  "@theme { --color-ink: black; }",
+  "@utility all-caps { text-transform: uppercase; }",
+  '@source "./components";',
+  "p { @apply font-bold; }",
+])("keeps the rules when a stylesheet has %s", (css) => {
+  write("apps/site/src/app.css", css);
+  expect(answer()).toBe(true);
+});
+
 it("says yes when a file is missing", () => {
   expect(answer("src/gone.css")).toBe(true);
   rmSync(join(root, "apps/site/package.json"));

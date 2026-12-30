@@ -8,6 +8,7 @@ import {
   parseComponentsConfig,
   resolveTsconfigAlias,
 } from "./paths";
+import { namesTailwind } from "./theme-files";
 
 /** How `init` gets a components.json in an app that has none. */
 export type ComponentsPlan =
@@ -159,7 +160,6 @@ const SHADCN_TEXTS = [
   "@import 'tailwindcss'",
   "@tailwind base",
 ];
-const TAILWIND_IMPORT = /^(?:url\(\s*)?["']?tailwindcss(?=["'/\s)]|$)/;
 /** An import of a part, such as "tailwindcss/theme.css", is a choice. */
 const SETUP_IMPORT =
   /^(?:url\(\s*)?["']?(?:tailwindcss|tw-animate-css)(?=["'\s)]|$)/;
@@ -219,18 +219,10 @@ function readStyleFile(appDir: string, path: string): StyleFile {
   }
   return {
     ...text,
-    isEntry: isCss && root.nodes.some(importsTailwind),
+    isEntry: isCss && namesTailwind(root),
     hasOwnStyles: root.nodes.some(isDesign),
     hasTheme: isCss && !BUILD_FOLDER.test(path) && setsVariables(root, path),
   };
-}
-
-function importsTailwind(node: postcss.ChildNode): boolean {
-  return (
-    node.type === "atrule" &&
-    (node.name === "tailwind" ||
-      (node.name === "import" && TAILWIND_IMPORT.test(node.params)))
-  );
 }
 
 /** False for what a new project has in its file to load Tailwind CSS. */
