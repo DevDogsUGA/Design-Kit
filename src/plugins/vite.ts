@@ -15,10 +15,11 @@ export const vitePlugin: FrameworkPlugin = {
   detect(appDir) {
     const packages = listPackages(appDir);
     return (
-      "@tanstack/react-router" in packages ||
-      "@tanstack/react-start" in packages ||
-      "@tanstack/router-plugin" in packages ||
-      "@tanstack/router-vite-plugin" in packages
+      ("vite" in packages || "vite-plus" in packages) &&
+      ("@tanstack/react-router" in packages ||
+        "@tanstack/react-start" in packages ||
+        "@tanstack/router-plugin" in packages ||
+        "@tanstack/router-vite-plugin" in packages)
     );
   },
   routes: "src/routes",

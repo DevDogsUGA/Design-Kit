@@ -30,7 +30,7 @@ import { cls, StudioLink } from "./ui";
 import { useAddress } from "./use-address";
 
 const NO_SITE =
-  "This app has no site preview. Set `framework` in design-kit.json if the app has a supported router.";
+  'This app has no site preview. Set "framework" in design-kit.json if the app has a supported router.';
 /** Time for a page to show a component after it opened. */
 const LOOK_MS = 3000;
 

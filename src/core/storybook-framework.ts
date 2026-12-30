@@ -1,5 +1,11 @@
 /** Which framework package Storybook uses in an app, from its files alone. */
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { usesVite } from "../storybook/builder";
 import { listPackages } from "./paths";
@@ -67,12 +73,12 @@ function frameworkInConfig(text: string): string | undefined {
   return visit(source);
 }
 
-/** The config file without the lines that are only a comment. */
+/** Reads the first Storybook main file in extension order. */
 function readMain(appDir: string): string | null {
   for (const extension of ["ts", "mts", "cts", "tsx", "js", "mjs", "cjs"]) {
     const file = join(appDir, ".storybook", `main.${extension}`);
-    if (existsSync(file))
-      return readFileSync(file, "utf8").replace(/^\s*(?:\/\/|\*).*$/gm, "");
+    if (statSync(file, { throwIfNoEntry: false })?.isFile())
+      return readFileSync(file, "utf8");
   }
   return null;
 }

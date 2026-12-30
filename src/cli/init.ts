@@ -238,7 +238,12 @@ async function initialize(
       message: `${appDir} has no package.json.`,
     });
   }
-  const framework = options.framework ?? detectFramework(appDir) ?? undefined;
+  const existingConfig = existsSync(join(appDir, CONFIG_FILE_NAME))
+    ? readDesignKitConfig(appDir)
+    : null;
+  const framework = existingConfig
+    ? existingConfig.framework
+    : (options.framework ?? detectFramework(appDir) ?? undefined);
   const plugin = findPlugin(framework);
   const packageManager = options.packageManager ?? detectPackageManager(appDir);
   /** Null for React with Vite, which the kit sets up itself. */
@@ -263,10 +268,6 @@ async function initialize(
   }
   const hasStoryTests =
     ownStorybook === null || storybookUsesVite(appDir, ownStorybook);
-  // Check this before the first write, so an invalid file changes nothing.
-  const existingConfig = existsSync(join(appDir, CONFIG_FILE_NAME))
-    ? readDesignKitConfig(appDir)
-    : null;
   const filePaths = existingConfig
     ? describeFilePaths(appDir, existingConfig.paths)
     : [];
@@ -869,6 +870,7 @@ function findBlockedTarget(
     ...(options.cn
       ? [
           CN_MODULE,
+          CN_TABLES,
           findConfigFile(appDir, "vite.config") ?? "vite.config.ts",
           "tsconfig.json",
           "tsconfig.app.json",

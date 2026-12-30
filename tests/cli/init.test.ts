@@ -33,6 +33,7 @@ import { runSkill } from "../../src/cli/skill";
 import { runUpdate } from "../../src/cli/update";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
 import {
+  DEFAULT_PATHS,
   type ColorScheme,
   DEFAULT_STARTER_COMPONENTS,
   readDesignKitConfig,
@@ -2712,6 +2713,20 @@ describe("project detection", () => {
     expect(result.ok).toBe(true);
     expect(readDesignKitConfig(app)).not.toHaveProperty("framework");
     expect(result.nextSteps.join("\n")).toContain("site preview");
+  });
+
+  it("keeps an explicit vite framework without suggesting that the site preview is unavailable", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    writeJson("design-kit.json", {
+      schemaVersion: 1,
+      kitVersion: KIT_VERSION,
+      framework: "vite",
+      paths: { ...DEFAULT_PATHS, theme: "src/styles/app.css" },
+    });
+    const result = await init({ install: false });
+    expect(result.ok).toBe(true);
+    expect(readDesignKitConfig(app).framework).toBe("vite");
+    expect(result.nextSteps.join("\n")).not.toContain("no site preview");
   });
 
   it("sets up an app that has Storybook and no plugin", async () => {
