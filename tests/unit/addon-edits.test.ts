@@ -743,6 +743,30 @@ describe("a new file that takes over an import", () => {
     expect(app.restarts).toEqual([]);
   });
 
+  it("waits through a package.json replacement that only changes dependencies", async () => {
+    const app = await start({ waitMs: 300 });
+    app.write("package.json", '{"name":"app","type":"module"}');
+    await app.open();
+
+    rmSync(join(app.root, "package.json"));
+    app.see("unlink", "package.json");
+    let opened = false;
+    const opening = app.editsOpen().then((page) => {
+      opened = true;
+      return page;
+    });
+    await later(60);
+    expect(opened).toBe(false);
+
+    app.write(
+      "package.json",
+      '{"name":"app","type":"module","dependencies":{"a":"1.0.0"}}',
+    );
+    app.see("add", "package.json");
+    expect(await opening).not.toBeNull();
+    expect(app.restarts).toEqual([]);
+  });
+
   it("restarts when a package.json that a loaded file can depend on changes", async () => {
     const app = await start();
     app.write("package.json", '{"name":"app"}');

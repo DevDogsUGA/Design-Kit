@@ -89,10 +89,15 @@ export function createEdits({
   let looks = 0;
   /** The names in each watched folder, keyed by `pathKey`. */
   const folders = new Map<string, ReadonlySet<string>>();
-  /** Ancestor `package.json` stamps for loaded files, keyed by `pathKey`. */
-  const packageStamps = new Map<
+  /** Ancestor package manifests for loaded files, keyed by `pathKey`. */
+  const packages = new Map<
     string,
-    { path: string; stamp: string | undefined; resolution: string | null }
+    {
+      path: string;
+      stamp: string | undefined;
+      resolution: PackageResolution;
+      recheck: ReturnType<typeof setTimeout> | undefined;
+    }
   >();
   const edits: Edit[] = [];
   let revision = 0;
@@ -172,12 +177,13 @@ export function createEdits({
     for (;;) {
       const pkg = pathOf(dir, "package.json");
       const pkgKey = pathKey(pkg);
-      if (!packageStamps.has(pkgKey)) {
+      if (!packages.has(pkgKey)) {
         const stamp = stampOf(pkg);
-        packageStamps.set(pkgKey, {
+        packages.set(pkgKey, {
           path: pkg,
           stamp,
           resolution: packageResolution(pkg),
+          recheck: undefined,
         });
       }
       if (pathKey(dir) === rootKey) break;
@@ -216,15 +222,50 @@ export function createEdits({
     );
   }
 
-  function packageChanged(file: string) {
-    const entry = packageStamps.get(pathKey(file));
-    if (entry === undefined) return isDependedPackageJson(file);
+  function packageStatus(
+    file: string,
+    canWait = true,
+  ): "same" | "pending" | "changed" {
+    const entry = packages.get(pathKey(file));
+    if (entry === undefined)
+      return isDependedPackageJson(file) ? "changed" : "same";
     const stamp = stampOf(entry.path);
-    if (stamp === entry.stamp) return false;
+    if (stamp === entry.stamp) return "same";
     const resolution = packageResolution(entry.path);
-    if (resolution !== entry.resolution) return true;
-    entry.stamp = stamp;
-    return false;
+    if (
+      resolution.kind === entry.resolution.kind &&
+      resolution.value === entry.resolution.value
+    ) {
+      entry.stamp = stamp;
+      clearTimeout(entry.recheck);
+      entry.recheck = undefined;
+      return "same";
+    }
+    if (resolution.kind === "manifest" || !canWait) return "changed";
+    // A package manager or a file transaction can replace the manifest while
+    // it is open. Compare the replacement before deciding to restart.
+    entry.recheck ??= setTimeout(() => {
+      entry.recheck = undefined;
+      if (packageStatus(file, false) === "changed")
+        restartFor(`${fromRoot(root, file)} changed.`);
+    }, waitMs).unref();
+    return "pending";
+  }
+
+  async function waitForPackages() {
+    while (!isRestarting) {
+      let pending = false;
+      for (const { path } of packages.values()) {
+        const status = packageStatus(path);
+        if (status === "changed") {
+          restartFor(`${fromRoot(root, path)} changed.`);
+          return;
+        }
+        if (status === "pending") pending = true;
+      }
+      if (!pending) return;
+      await sleep(LOOK_MS);
+    }
   }
 
   /** A new file or folder, which no preview has. */
@@ -322,8 +363,9 @@ export function createEdits({
       announce(file);
       for (const one of matched) settler.start(one);
     } else if (event !== "add") announce(file);
-    if (basename(file) === "package.json" && packageChanged(file)) {
-      restartFor(`${fromRoot(root, file)} changed.`);
+    if (basename(file) === "package.json") {
+      if (packageStatus(file) === "changed")
+        restartFor(`${fromRoot(root, file)} changed.`);
       return;
     }
     if (event === "change") return;
@@ -337,16 +379,12 @@ export function createEdits({
   }
 
   async function open(): Promise<number | null> {
+    await waitForPackages();
+    if (isRestarting) return null;
     const start = Date.now();
     const startLook = looks;
     const waiting = new Map<string, string>();
     const earliest = files.earliestAskedAt();
-    for (const { path: pkg } of packageStamps.values()) {
-      if (packageChanged(pkg)) {
-        restartFor(`${fromRoot(root, pkg)} changed.`);
-        return null;
-      }
-    }
     for (const file of files.all()) {
       const key = pathKey(file);
       const stamp = stampOf(file);
@@ -417,32 +455,39 @@ export function createEdits({
   };
 }
 
+type PackageResolution =
+  | { kind: "manifest"; value: string }
+  | { kind: "unavailable"; value: string | null };
+
 /** Fields a builder can use when it resolves a package import. */
-function packageResolution(file: string): string | null {
+function packageResolution(file: string): PackageResolution {
   const text = readText(file);
-  if (text === null) return null;
+  if (text === null) return { kind: "unavailable", value: null };
   try {
     const value: unknown = JSON.parse(text);
     if (typeof value === "object" && value !== null && !Array.isArray(value))
-      return JSON.stringify(
-        Object.entries(value)
-          .filter(([key]) =>
-            [
-              "name",
-              "imports",
-              "exports",
-              "main",
-              "module",
-              "browser",
-              "type",
-              "jsnext:main",
-              "jsnext",
-            ].includes(key),
-          )
-          .sort(([a], [b]) => a.localeCompare(b)),
-      );
+      return {
+        kind: "manifest",
+        value: JSON.stringify(
+          Object.entries(value)
+            .filter(([key]) =>
+              [
+                "name",
+                "imports",
+                "exports",
+                "main",
+                "module",
+                "browser",
+                "type",
+                "jsnext:main",
+                "jsnext",
+              ].includes(key),
+            )
+            .sort(([a], [b]) => a.localeCompare(b)),
+        ),
+      };
   } catch {
     // The builder can report the invalid manifest after a restart.
   }
-  return text;
+  return { kind: "unavailable", value: text };
 }

@@ -143,14 +143,13 @@ const folderOf = (address: string) => new URL(".", address).href;
 
 /** Calls `onEdit` when this page has the old code of a file. */
 function watchEdits(source: EditSource, onEdit: () => void) {
-  const edits = new Set<string>();
+  const pending = new Map<string, number>();
   /** The last edit that this page has heard of. */
   let last = source.page;
   const pathOf = (url: string) => {
     const { origin, pathname } = new URL(url, location.href);
     return origin === location.origin ? pathname : origin + pathname;
   };
-  const isEdited = ({ name }: PerformanceEntry) => edits.has(pathOf(name));
   function take({ urls, page }: Edit) {
     if (page <= last) return;
     last = page;
@@ -160,13 +159,15 @@ function watchEdits(source: EditSource, onEdit: () => void) {
       return;
     }
     const changed = new Set(urls.map(pathOf));
-    for (const path of changed) edits.add(path);
-    if (
-      performance
-        .getEntriesByType("resource")
-        .some(({ name }) => changed.has(pathOf(name)))
-    )
+    const wasLoaded = performance
+      .getEntriesByType("resource")
+      .some(({ name }) => changed.has(pathOf(name)));
+    if (wasLoaded) {
+      for (const path of changed) pending.delete(path);
       onEdit();
+    } else {
+      for (const path of changed) pending.set(path, page);
+    }
   }
   async function catchUp() {
     const answer = await source.missed().catch(() => null);
@@ -190,7 +191,16 @@ function watchEdits(source: EditSource, onEdit: () => void) {
   window.addEventListener("load", () => void catchUp());
   // The watcher can report an edit before the builder drops its cached answer.
   new PerformanceObserver((list) => {
-    if (list.getEntries().some(isEdited)) onEdit();
+    const found = new Set(
+      list.getEntries().flatMap(({ name }) => {
+        const page = pending.get(pathOf(name));
+        return page === undefined ? [] : [page];
+      }),
+    );
+    if (found.size === 0) return;
+    for (const [path, page] of pending)
+      if (found.has(page)) pending.delete(path);
+    onEdit();
   }).observe({ type: "resource" });
 }
 

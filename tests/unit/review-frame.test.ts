@@ -199,6 +199,18 @@ describe("watchEdits", () => {
     }
   });
 
+  it("reports each edit once when Vite requests the edited file again", () => {
+    const card = "http://127.0.0.1:6006/src/card.tsx";
+    const env = runWatchEdits({ entries: [{ name: card, startTime: 20 }] });
+    try {
+      env.emitEdit({ page: 1, urls: ["/src/card.tsx"] });
+      env.finishResource(card + "?t=200", 200);
+      expect(env.posted.filter(isUpdated)).toHaveLength(1);
+    } finally {
+      env.restore();
+    }
+  });
+
   it("does not report an edit of an unrelated file after an earlier edit of a loaded file", () => {
     const env = runWatchEdits({
       entries: [{ name: "http://127.0.0.1:6006/src/card.tsx", startTime: 20 }],
