@@ -536,7 +536,8 @@ The page differs from a real one in these points:
 
 - The script runs in a function. A `var` or a `function` at its top level is not global.
 - An attribute such as `onclick="save()"` finds only what the script puts on `window`, as in `window.save = save`.
-- Cleanup removes listeners, timeouts, intervals and animation frames registered during the script or a callback that it registered. Work that starts later in a promise can stay after cleanup.
+- The script runs after the preview loaded. So `mountHtmlPage` calls its listeners for `DOMContentLoaded` and `load`, and `window.onload`, right after the script.
+- Cleanup removes listeners, timeouts, intervals and animation frames registered during the script or a callback that it registered. It also takes back handlers such as `window.onresize`. Work that starts later in a promise can stay after cleanup, and so can a handler that the script sets there. A change of the page outside `root` stays too, such as a class on `body` or a property of `window`.
 - A `<script>` tag inside `html` does not run. Pass its text as `script`.
 - A script that sets `location.href` leaves the preview. Pass a stand-in for `location` in `globals`.
 

@@ -505,6 +505,100 @@ try {
     assert.deepEqual(result, ["scriptreadyload", "function"]);
   });
 
+  await check("runs load handlers without an object", async (frame) => {
+    const result = await frame.evaluate(() => {
+      const root = document.getElementById("root");
+      const calls = [];
+      const unmount = window.mountHtmlPage(root, {
+        html: "<p>Page</p>",
+        script: `
+          addEventListener("load", () => calls.push("listener"));
+          addEventListener("resize", () => calls.push("resize"));
+          onload = (event) => calls.push("onload " + event.type);
+        `,
+        globals: { calls },
+      });
+      window.dispatchEvent(new Event("resize"));
+      unmount();
+      window.dispatchEvent(new Event("resize"));
+      window.dispatchEvent(new Event("load"));
+      return [calls, window.onload];
+    });
+    assert.deepEqual(result, [["listener", "onload load", "resize"], null]);
+  });
+
+  await check("removes a listener after a wait", async (frame) => {
+    const result = await frame.evaluate(async () => {
+      const root = document.getElementById("root");
+      const { removeEventListener } = window.EventTarget.prototype;
+      const calls = [];
+      const unmount = window.mountHtmlPage(root, {
+        html: "<p>Page</p>",
+        script: `
+          const once = () => calls.push("once");
+          const kept = () => calls.push("kept");
+          document.addEventListener("own", once);
+          document.addEventListener("own", kept);
+          addEventListener("own", once);
+          Promise.resolve().then(() => {
+            document.removeEventListener("own", once);
+            removeEventListener("own", once);
+          });
+        `,
+        globals: { calls },
+      });
+      await new Promise((done) => setTimeout(done, 10));
+      document.dispatchEvent(new Event("own", { bubbles: true }));
+      unmount();
+      document.dispatchEvent(new Event("own", { bubbles: true }));
+      return [
+        calls,
+        window.EventTarget.prototype.removeEventListener ===
+          removeEventListener,
+      ];
+    });
+    assert.deepEqual(result, [["kept"], true]);
+  });
+
+  await check("takes back handlers such as window.onresize", async (frame) => {
+    const result = await frame.evaluate(() => {
+      const first = document.getElementById("root");
+      const second = document.body.appendChild(document.createElement("div"));
+      const own = () => {};
+      window.onresize = own;
+      window.onblur = null;
+      const mount = (root) =>
+        window.mountHtmlPage(root, {
+          html: "<button>Go</button>",
+          script: `
+            window.onresize = () => {};
+            document.onkeydown = () => {};
+            document.body.onclick = () => {};
+            document.querySelector("button").addEventListener("click", () => { window.onblur = () => {}; });
+          `,
+        });
+      const handlers = () => [
+        window.onresize === own,
+        document.onkeydown,
+        document.body.onclick,
+        window.onblur,
+      ];
+      const unmountFirst = mount(first);
+      first.querySelector("button").click();
+      const unmountSecond = mount(second);
+      unmountFirst();
+      const isSet = window.onresize !== own;
+      unmountSecond();
+      const after = handlers();
+      const unmount = mount(first);
+      const later = () => {};
+      document.onkeydown = later;
+      unmount();
+      return [isSet, after, document.onkeydown === later];
+    });
+    assert.deepEqual(result, [true, [true, null, null, null], true]);
+  });
+
   await check("sends no form", async (frame) => {
     await frame.evaluate(() => {
       window.seen = [];

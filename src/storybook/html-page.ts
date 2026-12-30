@@ -315,12 +315,112 @@ function browserFunctions(view: PageWindow) {
   };
 }
 
-const browsers = new WeakMap<PageWindow, ReturnType<typeof browserFunctions>>();
+/** Tells the pages of one window apart. */
+interface PageScope {
+  /** Forgets a listener of the page, and returns what the browser has for it. */
+  forget: (
+    target: EventTarget,
+    type: string,
+    listener: Listener,
+    capture: boolean,
+  ) => EventListener | undefined;
+  handlers: Handler[];
+}
+
+/** A property such as `window.onresize` that the page set. */
+interface Handler {
+  owner: object;
+  key: string;
+  before: unknown;
+  value: unknown;
+}
+
+interface Browser {
+  native: ReturnType<typeof browserFunctions>;
+  scopes: Set<PageScope>;
+  restoreRemove: () => void;
+}
+
+const browsers = new WeakMap<PageWindow, Browser>();
+
+/**
+ * Code can remove a listener of the page at any time, such as after an `await`.
+ * The browser has another function for that listener, so `removeEventListener`
+ * has to change while a page is there.
+ */
+function addScope(view: PageWindow, scope: PageScope) {
+  const browser = browsers.get(view) ?? {
+    ...{ native: browserFunctions(view), scopes: new Set<PageScope>() },
+    restoreRemove: () => {},
+  };
+  browsers.set(view, browser);
+  const { native, scopes } = browser;
+  if (scopes.size === 0)
+    browser.restoreRemove = replaceMethod(
+      view.EventTarget.prototype,
+      "removeEventListener",
+      function (
+        this: EventTarget | undefined,
+        type: string,
+        listener: Listener | null,
+        options?: boolean | EventListenerOptions,
+      ) {
+        const target = this ?? view;
+        const capture = captureOf(options);
+        if (listener !== null)
+          for (const { forget } of scopes) {
+            const callback = forget(target, type, listener, capture);
+            if (callback)
+              native.removeEventListener.call(target, type, callback, capture);
+          }
+        native.removeEventListener.call(target, type, listener, capture);
+      },
+    );
+  scopes.add(scope);
+  return {
+    ...{ native, scopes },
+    remove() {
+      scopes.delete(scope);
+      if (scopes.size === 0) browser.restoreRemove();
+    },
+  };
+}
+
+/** Every property for an event, such as `onresize`, and its value. */
+function readHandlers(view: PageWindow): Handler[] {
+  const { document: doc } = view;
+  return [view, doc, doc.documentElement, doc.body].flatMap((owner) =>
+    handlerKeys(owner).map((key) => {
+      const value: unknown = Reflect.get(owner, key);
+      return { owner, key, before: value, value };
+    }),
+  );
+}
+
+const keysOf = new WeakMap<object, string[]>();
+
+function handlerKeys(owner: object): string[] {
+  let keys = keysOf.get(owner);
+  if (!keys) {
+    keys = [];
+    for (const key in owner) if (key.startsWith("on")) keys.push(key);
+    keysOf.set(owner, keys);
+  }
+  return keys;
+}
 
 /** Records work registered synchronously by the script or one of its callbacks. */
 function trackScript(view: PageWindow) {
-  const native = browsers.get(view) ?? browserFunctions(view);
-  browsers.set(view, native);
+  const handlers: Handler[] = [];
+  const scope: PageScope = {
+    handlers,
+    forget(target, type, listener, capture) {
+      const entry = lookup(target, type, listener, capture);
+      if (entry) registered.delete(entry);
+      return entry?.callback;
+    },
+  };
+  const { native, scopes, remove: removeScope } = addScope(view, scope);
   const registered = new Set<Registration>();
   const timeouts = new Set<number>();
   const intervals = new Set<number>();
@@ -354,7 +454,8 @@ function trackScript(view: PageWindow) {
   }
 
   function addEventListener(
-    this: EventTarget,
+    // A call without an object, as in `addEventListener("load", run)`.
+    this: EventTarget | undefined,
     type: string,
     listener: Listener | null,
     options?: boolean | AddEventListenerOptions,
@@ -363,9 +464,9 @@ function trackScript(view: PageWindow) {
     const capture = captureOf(options);
     const { signal, once } =
       typeof options === "object" && options !== null ? options : {};
-    if (stopped || signal?.aborted || lookup(this, type, listener, capture))
+    const target = this ?? view;
+    if (stopped || signal?.aborted || lookup(target, type, listener, capture))
       return;
-    const target = this;
     const isLate =
       (target === view || target === view.document) && LOAD_EVENTS.has(type);
     const entry: Registration = {
@@ -389,24 +490,6 @@ function trackScript(view: PageWindow) {
       native.addEventListener.call(target, type, entry.callback, options);
     }
     registered.add(entry);
-  }
-
-  function removeEventListener(
-    this: EventTarget,
-    type: string,
-    listener: Listener | null,
-    options?: boolean | EventListenerOptions,
-  ) {
-    if (listener === null) return;
-    const capture = captureOf(options);
-    const entry = lookup(this, type, listener, capture);
-    if (entry) registered.delete(entry);
-    native.removeEventListener.call(
-      this,
-      type,
-      entry?.callback ?? listener,
-      capture,
-    );
   }
 
   const timers = {
@@ -459,6 +542,35 @@ function trackScript(view: PageWindow) {
     else view.eval(handler);
   }
 
+  /** Notes the handlers that differ from the ones before the callback. */
+  function noteHandlers(before: readonly Handler[]) {
+    for (const { owner, key, value } of before) {
+      const now: unknown = Reflect.get(owner, key);
+      if (now === value) continue;
+      const known = handlers.find(
+        (entry) => entry.owner === owner && entry.key === key,
+      );
+      if (known) known.value = now;
+      else handlers.push({ owner, key, before: value, value: now });
+    }
+  }
+
+  /** A handler that other code set in the meantime stays. */
+  function restoreHandlers() {
+    for (const { owner, key, before, value } of handlers) {
+      if (Reflect.get(owner, key) === value) Reflect.set(owner, key, before);
+      // A later page must not bring back the handler of this one.
+      for (const other of scopes)
+        for (const entry of other.handlers)
+          if (
+            entry.owner === owner &&
+            entry.key === key &&
+            entry.before === value
+          )
+            entry.before = before;
+    }
+  }
+
   function run(callback: () => void) {
     if (stopped) return;
     if (recording) {
@@ -466,10 +578,14 @@ function trackScript(view: PageWindow) {
       return;
     }
     recording = true;
-    const { prototype } = view.EventTarget;
+    const before = readHandlers(view);
+    const { onload } = view;
     const restore = [
-      replaceMethod(prototype, "addEventListener", addEventListener),
-      replaceMethod(prototype, "removeEventListener", removeEventListener),
+      replaceMethod(
+        view.EventTarget.prototype,
+        "addEventListener",
+        addEventListener,
+      ),
       ...Object.entries(timers).map(([key, method]) =>
         replaceMethod(view, key, method),
       ),
@@ -477,7 +593,10 @@ function trackScript(view: PageWindow) {
     try {
       callback();
       for (const event of late) event();
+      // The preview loaded before it mounted the story.
+      if (view.onload !== onload) view.onload?.(new view.Event("load"));
     } finally {
+      noteHandlers(before);
       late.length = 0;
       for (const undo of restore.reverse()) undo();
       recording = false;
@@ -488,6 +607,8 @@ function trackScript(view: PageWindow) {
     run,
     stop() {
       stopped = true;
+      removeScope();
+      restoreHandlers();
       for (const { target, type, callback, capture } of registered)
         native.removeEventListener.call(target, type, callback, capture);
       registered.clear();
