@@ -35,7 +35,7 @@ Never write the `agreed` tag yourself.
 
 Without `components.json`, `add` stops. Write `ui-draft/<name>` with the file extension of the app, and a story beside it with the `proposed` tag. Then continue with step 4.
 
-1. Run `npx --no -- design-kit add <name> --json`. Do not run `shadcn add`.
+1. Run `npx --no -- design-kit add <name> --json`. Do not run `shadcn add`. `<name>` is a component of shadcn, a name of another registry such as `@acme/hero`, an address, or a local `.json` file. Never put a token in an address. The components use the library that `style` in `components.json` names, such as Base UI for `base-nova`, Radix for `radix-nova` and React Aria for `aria-nova`. Use the same library in a component that you write.
 2. Read `themeTokensAdded` in the result. If it is not empty, tell the user which tokens were added to the theme file.
 3. Edit the files in `ui-draft`. If `add` created a fallback story, replace it with real component states before promoting. For a component that shadcn does not have, create `ui-draft/<name>.tsx`, then run the same command to add its story.
 4. Use the `test-stories` skill on the new stories.
@@ -100,7 +100,7 @@ Run `npx --no -- design-kit update --json` after the Design-Kit package is upgra
 
 - `update` rewrites only the generated files that nobody has edited. For an edited file it reports `update.template-modified`. Show the user that warning, and do not overwrite the file.
 - For `update.instructions-outdated`, `update.review-script-missing` and `update.not-ignored`, show the user the command in `fix`. Run it only when the user agrees, because `init` can change other files too.
-- To check installed shadcn components for upstream changes, run `npx --no -- design-kit update --check-components --json`.
+- To check installed components for upstream changes, run `npx --no -- design-kit update --check-components --json`. It asks the registry that `source` in `upstreamComponents` of `design-kit.json` names, or shadcn when an entry has no `source`. It cannot compare a component of a local file, which has `null`.
 - Pass `--apply-components` only when the user asks. It updates components that have no local edits, which can change an `agreed` component.
 - For `update.component-upstream-changed`, the upstream file changed, and the local file has edits or an import that the update would point at another file. Port the upstream fix by hand. Keep the local edits and imports. Ask the user first if the component is `agreed`.
 

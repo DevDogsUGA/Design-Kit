@@ -60,9 +60,11 @@ The package has no root entry, so `import "@devdogsuga/design-kit"` fails.
 
 When the app has Tailwind CSS and no `components.json`, `init` looks at your CSS files first. An app without Tailwind CSS needs no `components.json`, as [Without Tailwind CSS](#without-tailwind-css) says.
 
-- If `design-kit.json` already names the theme file, or one CSS file imports Tailwind CSS and has your own variables or rules, `init` writes `components.json` with that file, the first import alias of the source folder in `tsconfig.json`, and the style `radix-nova`. It does not change your styles.
+- If `design-kit.json` already names the theme file, or one CSS file imports Tailwind CSS and has your own variables or rules, `init` writes `components.json` with that file, the first import alias of the source folder in `tsconfig.json`, and the style `nova` for the library of your components, such as `base-nova`. It does not change your styles.
 - If one CSS file only loads Tailwind CSS, and no other file sets variables or names that import, `init` runs `shadcn init` with the preset `nova`. That adds packages, writes the variables of the preset to the file, and can load its font in the root layout. Look at those files before you commit. To choose another preset, run `shadcn init` yourself before `init`.
-- In any other case `init` stops, says why, and changes nothing. Create `components.json` yourself then.
+- In any other case `init` stops, says why, and changes nothing. Create `components.json` yourself then. A variable that only the rules of one class set and use, such as `--logo-size` in `.logo`, does not count as a variable of the app.
+
+When the app has no test script, `init` adds `"test": "vitest run --project unit"`. When the `include` of the unit tests leaves out `design-kit.test.ts`, `init` says so, because the contrast test would not run.
 
 When `components.json` has an alias that `tsconfig.json` does not have, `init` stops before it creates `design-kit.json`, and names both. In an app that is set up already, `doctor` reports the alias. An alias that starts with `#` may come from `imports` in `package.json` instead. `utils` and `components` may also name a package of the app.
 
@@ -79,6 +81,38 @@ The contrast checks find a dark theme under the selector of `@custom-variant dar
 `init`, `doctor`, and `update` take the selector of the dark theme from the same function as the contrast checks without `scopes`, and then `init` records both color schemes. The theme switcher that they generate in `.storybook/preview.ts` sets what the rules with that selector read. That is a class, such as `dark` for `.dark` and `:root.dark`, or an attribute, such as `data-theme="dark"`. For the light theme the attribute is `light`, or `default` when the dark theme itself uses the value `light`. When the rules need something else, such as `[data-dark]` without a value, you write the decorator. `doctor` reports `theme.dark-switch` for such a theme when the app has both color schemes and `.storybook/preview.ts` is still the generated file. After any edit to that file, `doctor` does not check whether its switcher works. A run of `init` keeps the `colorSchemes` of an existing `design-kit.json`. If an earlier version recorded only `light` for such an app, pass `--color-schemes light,dark` once, and then run `design-kit update`.
 
 When `components.json` points `aliases.utils` at an existing local helper file that exports `cn` and does not import `cn`, and `package.json` does not declare `cn`, `init` skips installing the `cn` package. `add` and `update --apply-components` then rewrite bare `cn` imports in drafts, hooks, and downloaded registry stories to `aliases.utils`. Every name that a file imports from `cn` must be exported by the helper. Otherwise `add` rolls back with `add.unsupported-utils-import`, and `update` skips the component with `update.unsupported-utils-import`.
+
+### Base UI, Radix and React Aria
+
+The components of shadcn exist for several libraries. `style` in `components.json` names the one of the app, such as `base-nova` or `radix-nova`. A style without such a prefix, such as `new-york`, is for Radix. No command changes the library of an app that has a `components.json`.
+
+In an app without `components.json`, `init` looks at the imports of your scripts:
+
+| The app imports                                          | New components use |
+| :------------------------------------------------------- | :----------------- |
+| None of these libraries, or only `@base-ui/react`        | Base UI            |
+| `radix-ui` or `@radix-ui/*`                              | Radix              |
+| `react-aria-components`                                  | React Aria         |
+| `@ui-sdk/react`                                          | UI SDK             |
+| Two of them, except for Base UI beside one of the others | What you answer    |
+
+Without a prompt, `init` stops for two libraries. Pass `--base radix` or `--base aria` then. `--base` also takes `base` and `ui-sdk`. `init` refuses a value that contradicts the components of the app.
+
+`add` writes the example story for the library of the app. Base UI, Radix and React Aria have such stories. UI SDK has none, so each of its components gets the fallback story, and `doctor` says so. shadcn has no `menubar` and no `navigation-menu` for React Aria.
+
+### Components of other registries
+
+`add` takes the name of a component of shadcn, a name of another registry such as `@acme/hero`, an address, or a local file such as `./hero.json`. `upstreamComponents` in `design-kit.json` has an entry for each component that `add` wrote:
+
+| Field           | Contents                                                                                      |
+| :-------------- | :-------------------------------------------------------------------------------------------- |
+| `hash`          | The SHA-256 of the file as it came from the registry                                          |
+| `shadcnVersion` | The version of the `shadcn` command that fetched it                                           |
+| `source`        | What you gave to `add`. Missing for a component of shadcn itself, and `null` for a local file |
+
+`version` and `commit` are allowed too, but no command writes them yet.
+
+An address with a user, a query or a fragment can hold a token. `add` installs such a component, records nothing, and says so. `update --check-components` fetches each component from its source and compares it. When a registry does not answer, only its own components have an error. `update` never asks for a sign-in, and it reads no `.env` file. So a private registry works only when the variables that `components.json` names are set in the environment. `update` cannot compare a component of a local file, and says so.
 
 ### Without Tailwind CSS
 
