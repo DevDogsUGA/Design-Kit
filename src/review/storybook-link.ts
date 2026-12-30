@@ -1,7 +1,6 @@
 /**
- * What the review server knows about the Storybook of the previews. Storybook
- * starts again when a new file takes the place of one that a preview has loaded.
- * A question waits for the next Storybook then, and shows no error.
+ * What the review server knows about the Storybook of the previews. A question
+ * that changes nothing waits while Storybook starts again, and shows no error.
  */
 import { REVIEW_PROOF_PATH } from "../storybook/review-settings";
 import { HttpError } from "./http-error";
@@ -65,6 +64,7 @@ export function createStorybookLink({
   }
 
   async function askOnce(from: string, path: string): Promise<Answer> {
+    const before = run;
     let response: Response;
     let text: string;
     try {
@@ -75,8 +75,9 @@ export function createStorybookLink({
     } catch {
       return { kind: "gone" };
     }
-    // A server that ends or still starts can answer with this.
-    if (response.status === 503) return { kind: "gone" };
+    // A server that ends or still starts can answer with this, or with any error.
+    if (response.status === 503 || (!response.ok && run !== before))
+      return { kind: "gone" };
     if (!response.ok)
       throw new HttpError(
         502,

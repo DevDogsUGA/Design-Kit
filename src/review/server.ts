@@ -107,6 +107,19 @@ export async function startReviewServer(
     return { ...site.state(), pages };
   }
 
+  async function readPropTypes(component: string): Promise<unknown> {
+    try {
+      return await storybook.ask(
+        `${REVIEW_PROPS_PATH}?id=${encodeURIComponent(component)}`,
+      );
+    } catch (error) {
+      // An item can leave the app while its question waits for the next start.
+      const index = await storybook.readIndex().catch(() => null);
+      if (index === null || hasComponent(index, component)) throw error;
+      return { argTypes: {} };
+    }
+  }
+
   async function answerAgent(
     request: IncomingMessage,
     response: ServerResponse,
@@ -313,12 +326,8 @@ export async function startReviewServer(
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/props`) {
-      const id = encodeURIComponent(url.searchParams.get("id") ?? "");
-      sendJson(
-        response,
-        200,
-        await storybook.ask(`${REVIEW_PROPS_PATH}?id=${id}`),
-      );
+      const id = url.searchParams.get("id") ?? "";
+      sendJson(response, 200, await readPropTypes(id));
       return;
     }
     throw new HttpError(404, "Not found.");
@@ -377,6 +386,14 @@ export async function startReviewServer(
     },
   };
 }
+
+const hasComponent = (index: unknown, component: string): boolean =>
+  typeof index === "object" &&
+  index !== null &&
+  "entries" in index &&
+  typeof index.entries === "object" &&
+  index.entries !== null &&
+  Object.keys(index.entries).some((id) => id.startsWith(`${component}--`));
 
 /** True when every reported variation only reopens checks after an edit or restart. */
 const isTakingBackChecks = (

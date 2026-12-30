@@ -97,6 +97,21 @@ describe("the link to Storybook", () => {
     }, 50);
     expect(await answer).toEqual({ name: "second" });
   });
+  it("asks again when Storybook answers with an error while it ends", async () => {
+    await close();
+    const slow = createServer((_, response) => {
+      link.restarting();
+      response.statusCode = 500;
+      response.end("The server closes.");
+      void close()
+        .then(() => open("second"))
+        .then(() => link.started(origin()));
+    });
+    await new Promise<void>((done) => slow.listen(port, "127.0.0.1", done));
+    server = slow;
+    link.started(origin());
+    expect(await link.ask("/props")).toEqual({ name: "second" });
+  });
   it("gives the last index during a restart", async () => {
     link.started(origin());
     expect(await link.readIndex()).toEqual({ name: "first" });

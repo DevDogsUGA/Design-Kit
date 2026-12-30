@@ -237,7 +237,13 @@ describe("the review server", () => {
     // The id is one value, so it cannot add a parameter.
     const props = await get("/_design-kit/props?id=ui-button%26x");
     expect(await props.json()).toEqual({ argTypes: {} });
-    expect((await get("/_design-kit/props?id=other")).status).toBe(502);
+    expect((await get("/_design-kit/props?id=ui-button")).status).toBe(502);
+  });
+  it("gives no error for the prop types of an item that is gone", async () => {
+    // The studio can ask for an item that left the app during a restart.
+    const props = await get("/_design-kit/props?id=ui-gone");
+    expect(props.status).toBe(200);
+    expect(await props.json()).toEqual({ argTypes: {} });
   });
   it("gives the review, and nothing when it did not change", async () => {
     const response = await get("/_design-kit/review");
