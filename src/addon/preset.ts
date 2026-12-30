@@ -4,12 +4,19 @@
  * of Storybook, and Storybook loads it only in Node. In any other Storybook, and
  * in story tests, it does nothing.
  */
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import type { InlineConfig, Plugin } from "vite";
+import type { InlineConfig } from "vite";
 import { readDesignKitConfig } from "../core/config";
 import { packageRoot } from "../core/package-root";
 import {
@@ -24,17 +31,22 @@ import {
   isPageOrigin,
   OWN_ORIGIN,
   RESTART_EXIT_CODE,
+  REVIEW_CACHE,
+  REVIEW_FORCE_PACKAGES,
   REVIEW_ORIGIN_VARIABLE,
+  REVIEW_PROOF_PATH,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
   WATCHER_WAIT_MS,
 } from "../storybook/review-settings";
 import { createEdits, type Edits } from "./edits";
+import { createInstalledPackages } from "./installed";
 import {
   type Alias,
   createPreviewFiles,
   isOwnFile,
+  readText,
   type PreviewFiles,
 } from "./preview-files";
 import { listExtensions } from "./takeover";
@@ -112,8 +124,7 @@ interface Adapter {
 
 let channel: Channel | null = null;
 let extensions = listExtensions();
-/** Where Vite keeps the packages that it prepared. */
-let cacheDir: string | undefined;
+let prepare: ReturnType<typeof preparePackages> | null = null;
 let following: Promise<{ edits: Edits; files: PreviewFiles }> | null = null;
 
 export function experimental_serverChannel(own: Channel): Channel {
@@ -121,21 +132,44 @@ export function experimental_serverChannel(own: Channel): Channel {
   return own;
 }
 
-/**
- * Adds a plugin that only reads the settings of Vite. The `viteFinal` of the
- * app runs after this one and can still change them, so this function itself
- * reads nothing.
- */
+/** Asks Vite to prepare packages again when this review needs a new copy. */
 export function viteFinal(config: InlineConfig): InlineConfig {
   if (readUse().kind !== "review") return config;
-  const plugin: Plugin = {
-    name: "design-kit-read-settings",
-    configResolved(settled) {
-      ({ cacheDir } = settled);
-      extensions = listExtensions(settled.resolve.extensions);
+  extensions = listExtensions(config.resolve?.extensions);
+  return prepare?.force ? { ...config, forceOptimizeDeps: true } : config;
+}
+
+function preparePackages(root: string) {
+  const installed = createInstalledPackages({ root });
+  const file = join(root, REVIEW_CACHE, "package-stamps");
+  const fingerprint = installed.fingerprint();
+  const force =
+    process.env[REVIEW_FORCE_PACKAGES] === "1" ||
+    readText(file) !== fingerprint;
+  let saved = !force;
+  return {
+    force,
+    installed,
+    ready() {
+      if (
+        saved ||
+        installed.look().kind !== "same" ||
+        installed.fingerprint() !== fingerprint
+      )
+        return;
+      saved = true;
+      try {
+        mkdirSync(dirname(file), { recursive: true });
+        const temp = `${file}.${randomUUID()}`;
+        writeFileSync(temp, fingerprint);
+        renameSync(temp, file);
+      } catch {
+        console.warn(
+          "Design-Kit could not save the stamps of the installed packages.",
+        );
+      }
     },
   };
-  return { ...config, plugins: [...(config.plugins ?? []), plugin] };
 }
 
 /** Storybook serves this folder, and copies it into a build. */
@@ -162,6 +196,7 @@ export async function previewHead(
   const frame = `<script defer vite-ignore src="./${FOLDER}/frame.iife.js" data-origin="${escapeText(use.origin)}"></script>`;
   if (use.kind === "review") {
     const page = await (await following)?.edits.open();
+    prepare?.ready();
     return `<script>performance.setResourceTimingBufferSize(100000)</script>\n${head ?? ""}\n${frame.replace(" src=", ` ${PAGE_ATTRIBUTE}="${page ?? 0}" src=`)}`;
   }
   return [
@@ -186,7 +221,9 @@ export function experimental_devServer(
 ): Server {
   if (readUse().kind !== "review") return app;
   stopWithReview();
-  following = followEdits(options);
+  const packages = preparePackages(process.cwd());
+  prepare = packages;
+  following = followEdits(options, packages.installed);
   let files: PreviewFiles | null = null;
   following.then(
     (found) => (files = found.files),
@@ -212,10 +249,21 @@ export function experimental_devServer(
       );
       return;
     }
+    if (pathname === REVIEW_PROOF_PATH) {
+      void following?.then(
+        ({ edits }) =>
+          sendJson(response, 200, { ok: edits.lookAtPackages() === "same" }),
+        () => sendJson(response, 200, { ok: false }),
+      );
+      return;
+    }
     if (pathname === EDITS_PATH) {
       const since = Number(searchParams.get("since"));
       void following?.then(
-        ({ edits }) => sendJson(response, 200, { edits: edits.since(since) }),
+        ({ edits }) => {
+          packages.ready();
+          sendJson(response, 200, { edits: edits.since(since) });
+        },
         (error: unknown) =>
           sendJson(response, 500, {
             error: error instanceof Error ? error.message : String(error),
@@ -230,7 +278,10 @@ export function experimental_devServer(
   return app;
 }
 
-async function followEdits(options: PresetOptions) {
+async function followEdits(
+  options: PresetOptions,
+  installed: ReturnType<typeof createInstalledPackages>,
+) {
   const adapter = await findAdapter(options);
   const { projectRoot, alias } = await adapter.getResolveConfig();
   const root = projectRoot ?? process.cwd();
@@ -238,7 +289,7 @@ async function followEdits(options: PresetOptions) {
   const files = createPreviewFiles(root, () => aliases);
   const separateFolders = readSeparateFolders(root);
   const edits = createEdits({
-    ...{ root, files, separateFolders },
+    ...{ root, files, separateFolders, installed },
     extensions: () => extensions,
     tell: (edit) => channel?.emit(EDIT_EVENT, edit),
     async ask(address) {
@@ -258,11 +309,11 @@ async function followEdits(options: PresetOptions) {
         return null;
       }
     },
-    restart(reason, because) {
+    restart(reason, because, file) {
       console.log(`Storybook starts again. ${reason}`);
-      // Vite compares only its lockfile, and that one can be the same.
-      if (because === "package" && cacheDir !== undefined)
-        rmSync(resolve(root, cacheDir, "deps/_metadata.json"), { force: true });
+      console.log(
+        `Design-Kit restart: ${JSON.stringify(because === "package" ? { kind: "package" } : { kind: "file", file: file ?? null })}`,
+      );
       process.exit(RESTART_EXIT_CODE);
     },
   });

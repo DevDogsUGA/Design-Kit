@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createInstalledPackages } from "../../src/addon/installed";
+import { canTakeOver, listExtensions } from "../../src/addon/takeover";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -35,7 +36,7 @@ function start() {
   write("node_modules/deep/package.json", { version: "1.0.0" });
   let time = 0;
   const packages = createInstalledPackages({
-    ...{ root, waitMs: 12_000, now: () => time },
+    ...{ root, quietMs: 1000, now: () => time },
   });
   packages.follow(root);
   return {
@@ -48,6 +49,42 @@ function start() {
 }
 
 describe("the installed packages", () => {
+  it("keeps an installed change when it follows another workspace", () => {
+    const app = start();
+    app.write("node_modules/card/package.json", { version: "2.0.0" });
+    app.write("package-lock.json", { at: 2 });
+    app.write("parts/package.json", {});
+    app.packages.follow(join(app.root, "parts"));
+    expect(app.lookAfter(0)).toMatchObject({ kind: "waiting" });
+    expect(app.lookAfter(1000)).toMatchObject({ kind: "changed" });
+  });
+
+  it("detects a patch to a transitive file without a lockfile or manifest change", () => {
+    const app = start();
+    app.write("node_modules/deep/index.js", "Old code");
+    const running = createInstalledPackages({
+      root: app.root,
+      waitMs: 12_000,
+      quietMs: 0,
+    });
+    running.follow(app.root);
+    app.write("node_modules/deep/index.js", "New code");
+    expect(running.look()).toMatchObject({ kind: "changed" });
+  });
+
+  it("detects the entry of a paused install after Storybook has restarted", () => {
+    const app = start();
+    app.write("node_modules/card/index.js", "Old code");
+    app.write("node_modules/card/package.json", { version: "2.0.0" });
+    const restarted = createInstalledPackages({
+      root: app.root,
+      waitMs: 12_000,
+      quietMs: 0,
+    });
+    restarted.follow(app.root);
+    app.write("node_modules/card/index.js", "New code");
+    expect(restarted.look()).toMatchObject({ kind: "changed" });
+  });
   it("are the same without an install", () => {
     const app = start();
     expect(app.lookAfter(5000)).toEqual({ kind: "same" });
@@ -59,7 +96,7 @@ describe("the installed packages", () => {
     expect(app.lookAfter(900)).toEqual({ kind: "waiting" });
     app.write("package-lock.json", { at: 2, card: "2.0.0" });
     expect(app.lookAfter(200)).toEqual({ kind: "waiting" });
-    expect(app.lookAfter(1000)).toEqual({
+    expect(app.lookAfter(1000)).toMatchObject({
       kind: "changed",
       reason: "The package card changed from 1.0.0 to 2.0.0.",
     });
@@ -69,7 +106,7 @@ describe("the installed packages", () => {
     app.write("node_modules/deep/package.json", { version: "1.0.1" });
     app.write("package-lock.json", { at: 2, deep: "1.0.1" });
     app.lookAfter(0);
-    expect(app.lookAfter(1000)).toEqual({
+    expect(app.lookAfter(1000)).toMatchObject({
       kind: "changed",
       reason: "The package deep changed from 1.0.0 to 1.0.1.",
     });
@@ -111,13 +148,13 @@ describe("the installed packages", () => {
     expect(app.lookAfter(1000)).toEqual({ kind: "same" });
     expect(app.lookAfter(1000)).toEqual({ kind: "same" });
   });
-  it("are looked at again while an install has removed one", () => {
+  it("restart after the short delay when an install removes one", () => {
     const app = start();
     rmSync(join(app.root, "node_modules/deep"), { recursive: true });
     app.write("package-lock.json", { at: 2, more: true });
     app.lookAfter(0);
-    expect(app.lookAfter(5000)).toEqual({ kind: "waiting" });
-    expect(app.lookAfter(8000)).toEqual({
+    expect(app.lookAfter(500)).toEqual({ kind: "waiting" });
+    expect(app.lookAfter(500)).toMatchObject({
       kind: "changed",
       reason: "The package deep is gone.",
     });
@@ -130,5 +167,16 @@ describe("the installed packages", () => {
     app.write("parts/node_modules/own/package.json", { version: "1.2.0" });
     app.lookAfter(0);
     expect(app.lookAfter(1000)).toMatchObject({ kind: "changed" });
+  });
+});
+
+describe("rivals for extensionless imports", () => {
+  it("counts extensions that the last viteFinal may have added", () => {
+    const exts = listExtensions([".jsx"]);
+    expect(canTakeOver("src/card.web.tsx", "src/card.tsx", exts)).toBe(true);
+    for (const middle of ["stories", "test", "spec", "d"])
+      expect(canTakeOver(`src/card.${middle}.tsx`, "src/card.tsx", exts)).toBe(
+        false,
+      );
   });
 });

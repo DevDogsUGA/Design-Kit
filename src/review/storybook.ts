@@ -4,7 +4,10 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { EDITS_PATH } from "./frame-messages";
 import {
+  REVIEW_CACHE,
+  REVIEW_FORCE_PACKAGES,
   REVIEW_ORIGIN_VARIABLE,
+  type RestartCause,
   REVIEW_PROCESS_VARIABLE,
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
@@ -44,6 +47,28 @@ const SOON_MS = 30_000;
 export function restartReasonIn(output: string): string {
   const matches = [...output.matchAll(/^Storybook starts again\.\s*(.*)$/gm)];
   return matches.at(-1)?.[1]?.trim() ?? "";
+}
+
+/** Reads the kind of restart and the path the addon could identify. */
+export function restartCauseIn(output: string): RestartCause {
+  const line = [...output.matchAll(/^Design-Kit restart: (.+)$/gm)].at(-1)?.[1];
+  if (line !== undefined) {
+    try {
+      const cause: unknown = JSON.parse(line);
+      if (typeof cause === "object" && cause !== null && "kind" in cause) {
+        if (cause.kind === "package") return { kind: "package" };
+        if (
+          cause.kind === "file" &&
+          "file" in cause &&
+          typeof cause.file === "string"
+        )
+          return { kind: "file", file: cause.file };
+      }
+    } catch {
+      // A partial line can remain when the process ends.
+    }
+  }
+  return { kind: "file", file: null };
 }
 
 /**
@@ -140,6 +165,7 @@ export async function startStorybook({
   program,
   studioOrigin,
   port: given,
+  forcePackages = false,
   signal,
 }: {
   appDir: string;
@@ -147,6 +173,7 @@ export async function startStorybook({
   studioOrigin: string;
   /** The port of the Storybook before this one. */
   port?: number;
+  forcePackages?: boolean;
   signal: AbortSignal;
 }): Promise<RunningStorybook> {
   const port = given ?? (await findFreePort());
@@ -164,7 +191,8 @@ export async function startStorybook({
       [REVIEW_PROCESS_VARIABLE]: String(process.pid),
       [REVIEW_TOKEN_VARIABLE]: token,
       // Storybook's own cache. The app's own Storybook can run at the same time.
-      CACHE_DIR: join(appDir, "node_modules/.cache/design-kit-review"),
+      CACHE_DIR: join(appDir, REVIEW_CACHE),
+      [REVIEW_FORCE_PACKAGES]: forcePackages ? "1" : "0",
     },
     port,
     // An index with an error also answers. The studio shows that error.

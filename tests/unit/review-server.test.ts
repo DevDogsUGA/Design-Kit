@@ -586,4 +586,51 @@ describe("the review server", () => {
       code: "EADDRINUSE",
     });
   });
+  it("takes back every saved check and mark after an installed package changes", async () => {
+    const storybookAddress = storybook.address();
+    if (!storybookAddress || typeof storybookAddress === "string")
+      throw new Error("Storybook did not listen.");
+    server.setStorybook(`http://127.0.0.1:${storybookAddress.port}`);
+    if (!cookie) {
+      const entered = await fetch(server.url, { redirect: "manual" });
+      cookie = entered.headers.get("set-cookie")?.split(";")[0] ?? "";
+    }
+    const state = await server.book.readState();
+    const item = "ui-button";
+    const source = state.items[item]?.source ?? "";
+    const variation = "default/phone/dark";
+    await post({
+      type: "mark-variations",
+      item,
+      source,
+      variations: [variation],
+      isApproved: true,
+    });
+    await post({
+      type: "report-checks",
+      item,
+      source,
+      results: [{ variation, issues: [] }],
+    });
+    const before = await server.book.readState();
+    expect(
+      before.items[item]?.variations.find(({ key }) => key === variation),
+    ).toMatchObject({
+      isApproved: true,
+      issues: [],
+    });
+    const { storybook: address } = await (
+      await get("/_design-kit/project")
+    ).json();
+    await server.restartStorybook({ kind: "package" });
+    server.setStorybook(address);
+    const after = await server.book.readState();
+    expect(after.items[item]?.source).toBe(source);
+    expect(
+      after.items[item]?.variations.find(({ key }) => key === variation),
+    ).toMatchObject({
+      isApproved: false,
+      issues: null,
+    });
+  });
 });

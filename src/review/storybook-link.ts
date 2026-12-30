@@ -3,6 +3,7 @@
  * starts again when a new file takes the place of one that a preview has loaded.
  * A question waits for the next Storybook then, and shows no error.
  */
+import { REVIEW_PROOF_PATH } from "../storybook/review-settings";
 import { HttpError } from "./http-error";
 import type { StorybookState } from "./project";
 
@@ -24,6 +25,7 @@ export interface StorybookLink {
   readIndex: () => Promise<unknown>;
   /** False for the number of older previews, because they can show old code. */
   isCurrent: (run: string | undefined) => boolean;
+  prove: (run: string | undefined) => Promise<boolean>;
 }
 
 type Answer =
@@ -104,6 +106,9 @@ export function createStorybookLink({
     }
   }
 
+  const isCurrent = (given: string | undefined) =>
+    !isStarting && (given === undefined || given === String(run));
+
   return {
     origin: () => origin,
     state: () => (origin === null ? null : { run, isStarting }),
@@ -120,7 +125,19 @@ export function createStorybookLink({
     ask,
     readIndex: async () =>
       isStarting && index.kind === "answer" ? index.value : ask(INDEX),
-    isCurrent: (given) =>
-      !isStarting && (given === undefined || given === String(run)),
+    isCurrent,
+    async prove(given) {
+      if (!origin || !isCurrent(given)) return false;
+      const before = run;
+      const answer = await askOnce(origin, REVIEW_PROOF_PATH).catch(() => null);
+      if (run !== before || answer?.kind !== "answer") return false;
+      const data = answer.value;
+      return (
+        typeof data === "object" &&
+        data !== null &&
+        "ok" in data &&
+        data.ok === true
+      );
+    },
   };
 }

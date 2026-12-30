@@ -6,7 +6,10 @@ import {
   type ServerResponse,
 } from "node:http";
 import { join } from "node:path";
-import { REVIEW_PROPS_PATH } from "../storybook/review-settings";
+import {
+  REVIEW_PROPS_PATH,
+  type RestartCause,
+} from "../storybook/review-settings";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { formatDesignKitCommand } from "../core/paths";
 import type { RunCommand } from "../core/transaction";
@@ -57,6 +60,7 @@ export interface ReviewServerOptions {
   runCommand?: RunCommand;
   /** Another program than the built one for the site, in tests. */
   siteProgram?: string;
+  provePreviews?: boolean;
 }
 
 export interface ReviewServer {
@@ -73,7 +77,7 @@ export interface ReviewServer {
    * Storybook has ended and starts again on the same address. Nothing that an
    * older preview says counts after this call.
    */
-  restartStorybook: () => void;
+  restartStorybook: (cause?: RestartCause) => void | Promise<void>;
   /** Waits for a running approval, so its files are complete or restored. */
   close: () => Promise<void>;
 }
@@ -244,10 +248,15 @@ export async function startReviewServer(
         } satisfies OldPreviewResult);
         return;
       }
+      const currentRun = run ?? String(storybook.state()?.run);
+      const prove =
+        options.provePreviews && dependsOnPreviews(action.action)
+          ? () => storybook.prove(currentRun)
+          : undefined;
       sendJson(
         response,
         200,
-        await book.act(action.action, { role: "reviewer" }),
+        await book.act(action.action, { role: "reviewer" }, prove),
       );
       return;
     }
@@ -354,7 +363,10 @@ export async function startReviewServer(
     agentToken,
     book,
     setStorybook: storybook.started,
-    restartStorybook: storybook.restarting,
+    restartStorybook(cause) {
+      storybook.restarting();
+      if (cause) return book.takeBackPreviewEvidence(cause);
+    },
     close: async () => {
       await new Promise<void>((resolve) => {
         server.close(() => resolve());

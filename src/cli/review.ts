@@ -14,6 +14,7 @@ import {
 import {
   createRestartGuard,
   findStorybook,
+  restartCauseIn,
   restartReasonIn,
   restartStateOf,
   type RunningStorybook,
@@ -97,6 +98,7 @@ export async function runReview(
       assets: join(packageRoot(), "dist/review"),
       appDir: options.cwd,
       config,
+      provePreviews: true,
       project: {
         name: readAppName(options.cwd),
       },
@@ -141,10 +143,11 @@ export async function runReview(
       });
     else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
-    const start = (port?: number) =>
+    const start = (port?: number, forcePackages = false) =>
       startStorybook({
         ...{ appDir: options.cwd, program, studioOrigin: server.origin },
         ...(port !== undefined && { port }),
+        forcePackages,
         signal: stopping.signal,
       });
     storybook = await start();
@@ -202,13 +205,16 @@ export async function runReview(
           3,
           errorDiagnostic("review.storybook-stopped", loopError),
         );
-      server.restartStorybook();
+      const cause = restartCauseIn(output);
+      const taken = server.restartStorybook(cause);
       console.error(
         reason
           ? `Storybook starts again. ${reason}`
           : "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
       );
-      const next = await startAgain(() => start(Number(new URL(origin).port)));
+      const next = await startAgain(() =>
+        start(Number(new URL(origin).port), cause.kind === "package"),
+      );
       if (next instanceof StorybookError) {
         if (stopping.signal.aborted) return result;
         return refuse(
@@ -219,6 +225,7 @@ export async function runReview(
       }
       storybook = next;
       server.setStorybook(storybook.origin);
+      await taken;
       restarts.started();
       console.error("Storybook runs again.");
     }

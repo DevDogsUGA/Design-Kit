@@ -9,7 +9,7 @@ import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Edit } from "../review/frame-messages";
 import { WATCHER_WAIT_MS } from "../storybook/review-settings";
-import { createInstalledPackages } from "./installed";
+import { createInstalledPackages, type InstalledPackages } from "./installed";
 import {
   fromRoot,
   isScript,
@@ -56,7 +56,8 @@ export interface EditsOptions {
    * Starts Storybook again. It may still return. After a package changed, the
    * copy that the builder prepared of it must not be used again.
    */
-  restart: (reason: string, because: "file" | "package") => void;
+  restart: (reason: string, because: "file" | "package", file?: string) => void;
+  installed?: InstalledPackages;
   waitMs?: number;
 }
 
@@ -85,6 +86,7 @@ export function createEdits({
   ask,
   tell,
   restart,
+  installed = createInstalledPackages({ root }),
   waitMs = WATCHER_WAIT_MS,
 }: EditsOptions): Edits {
   /** The state of a file that the builder reported through its watcher. */
@@ -159,20 +161,27 @@ export function createEdits({
     return found;
   }
 
-  function restartFor(reason: string, because: "file" | "package" = "file") {
+  function restartFor(
+    reason: string,
+    because: "file" | "package" = "file",
+    file?: string,
+  ) {
     if (isRestarting) return;
     isRestarting = true;
     settler.abortAll();
-    restart(reason, because);
+    restart(
+      reason,
+      because,
+      file === undefined ? undefined : fromRoot(root, file),
+    );
   }
 
-  const installed = createInstalledPackages({ root, waitMs });
   installed.follow(pathOf(root));
   function lookAtPackages() {
     if (isRestarting) return "restarting";
     const state = installed.look();
     if (state.kind !== "changed") return state.kind;
-    restartFor(state.reason, "package");
+    restartFor(state.reason, "package", state.file);
     return "restarting";
   }
 
@@ -274,10 +283,17 @@ export function createEdits({
     entry.recheck ??= setTimeout(() => {
       entry.recheck = undefined;
       if (packageStatus(file, false) === "changed")
-        restartFor(`${fromRoot(root, file)} changed.`);
+        restartFor(`${fromRoot(root, file)} changed.`, "file", file);
     }, waitMs).unref();
     return "pending";
   }
+
+  let packageState: ReturnType<typeof lookAtPackages> = "same";
+  let lastPackageLook = 0;
+  const look = () => {
+    lastPackageLook = Date.now();
+    return (packageState = lookAtPackages());
+  };
 
   async function waitForPackages() {
     while (!isRestarting) {
@@ -285,12 +301,17 @@ export function createEdits({
       for (const { path } of packages.values()) {
         const status = packageStatus(path);
         if (status === "changed") {
-          restartFor(`${fromRoot(root, path)} changed.`);
+          restartFor(`${fromRoot(root, path)} changed.`, "file", path);
           return;
         }
         if (status === "pending") pending = true;
       }
-      if (!pending && lookAtPackages() !== "waiting") return;
+      if (
+        Date.now() - lastPackageLook >=
+        (packageState === "waiting" ? 300 : 1000)
+      )
+        look();
+      if (!pending && packageState !== "waiting") return;
       await sleep(LOOK_MS);
     }
   }
@@ -312,7 +333,11 @@ export function createEdits({
         .all()
         .filter((one) => files.firstAskedAt(one) < fileStat.ctimeMs + CLOCK_MS);
       if (takesOver(file, others))
-        restartFor(`${fromRoot(root, file)} can take over an import.`);
+        restartFor(
+          `${fromRoot(root, file)} can take over an import.`,
+          "file",
+          file,
+        );
     }
   }
 
@@ -324,13 +349,13 @@ export function createEdits({
     if (
       takesOver(file, [...files.all(), ...near.flatMap(pathsIn)].filter(stat))
     ) {
-      restartFor(`${fromRoot(root, file)} is gone.`);
+      restartFor(`${fromRoot(root, file)} is gone.`, "file", file);
       return;
     }
     // Check the rest of the project for rivals in alias folders.
     const scanned = filesIn(pathOf(root));
     if (scanned === null || takesOver(file, scanned))
-      restartFor(`${fromRoot(root, file)} is gone.`);
+      restartFor(`${fromRoot(root, file)} is gone.`, "file", file);
   }
 
   /** Returns the names that are new since the last look. */
@@ -392,7 +417,7 @@ export function createEdits({
     } else if (event !== "add") announce(file);
     if (basename(file) === "package.json") {
       if (packageStatus(file) === "changed")
-        restartFor(`${fromRoot(root, file)} changed.`);
+        restartFor(`${fromRoot(root, file)} changed.`, "file", file);
       return;
     }
     if (event === "change") return;
@@ -481,7 +506,7 @@ export function createEdits({
   return {
     report,
     open,
-    lookAtPackages,
+    lookAtPackages: look,
     since(number) {
       const [first] = edits;
       if (number < revision && (!first || first.page > number + 1)) return null;

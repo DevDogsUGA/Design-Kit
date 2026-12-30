@@ -45,7 +45,6 @@ import { type Reports, useChecks } from "./check-run";
 import { listCommands, type Picks } from "./commands";
 import {
   count,
-  listNames,
   type Studio,
   StudioContext,
   type StudioLinks,
@@ -435,21 +434,6 @@ function Workspace({
     checks,
     frames: checkFrames,
   } = useChecks(project, act, state, storybook);
-  const run = useRef(storybook.run);
-  useEffect(() => {
-    if (run.current === storybook.run) return;
-    run.current = storybook.run;
-    reports.takeBackAll();
-    void takeBackMarks("restart").then((taken) => {
-      const names = taken.map(
-        (id) => project.items.find((other) => other.id === id)?.name ?? id,
-      );
-      if (names.length > 0)
-        say(
-          `Storybook started again just after you approved a variation of ${listNames(names)}. Approve it again.`,
-        );
-    });
-  });
   const { approval, approve } = useApproval({
     act,
     flush: reports.flush,

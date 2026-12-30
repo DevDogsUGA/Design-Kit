@@ -773,7 +773,11 @@ describe("a new file that takes over an import", () => {
     // Also without another preview.
     while (edits.lookAtPackages() === "waiting") await later(50);
     expect(restarts).toEqual([
-      ["The package used changed from 1.0.0 to 2.0.0.", "package"],
+      [
+        "The package used changed from 1.0.0 to 2.0.0.",
+        "package",
+        "node_modules/used/package.json",
+      ],
     ]);
     expect(await edits.open()).toBeNull();
   });

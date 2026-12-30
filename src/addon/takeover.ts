@@ -15,7 +15,9 @@ export interface TakeOverOptions {
 
 /** The longest one first, because `.web.js` also ends with `.js`. */
 export const listExtensions = (own?: readonly string[]): readonly string[] =>
-  [...(own ?? VITE_EXTENSIONS)].sort((a, b) => b.length - a.length);
+  [...new Set([...VITE_EXTENSIONS, ...(own ?? [])])].sort(
+    (a, b) => b.length - a.length,
+  );
 
 type ImportTarget =
   | { group: "script"; parts: string[]; isPackage: boolean }
@@ -36,8 +38,9 @@ function importTargetOf(
     return { group: "script", parts, isPackage: true };
   const scriptExt = extensions.find((one) => name.endsWith(one));
   if (scriptExt !== undefined) {
-    const stem = name.slice(0, -scriptExt.length);
-    if (stem === "" || stem.startsWith(".")) return null;
+    if (/\.(?:stories|test|spec|d)\./.test(name)) return null;
+    const [stem = ""] = name.slice(0, -scriptExt.length).split(".");
+    if (stem === "") return null;
     return {
       group: "script",
       parts: stem === "index" ? parts : [...parts, stem],

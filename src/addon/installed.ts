@@ -1,17 +1,9 @@
-/**
- * Says when a package that a preview can have loaded was replaced by another
- * version. Vite prepares a copy of each package once and keeps it until it
- * starts again. Plugins also keep the packages that they loaded.
- *
- * It follows every package that the app lists, and the packages behind those.
- * Vite's own list in `_metadata.json` is too short for this: style sheets,
- * plugins and packages inside a prepared one are not in it.
- */
-import { realpathSync, statSync } from "node:fs";
+/** Stamps the installed files Storybook can use before its builder starts. */
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { pathOf, readText, stampOf } from "./preview-files";
+import { sha256 } from "../core/files";
+import { fromRoot, pathOf, readText, stampOf } from "./preview-files";
 
-/** The files that an install writes, from Vite's list and the package managers. */
 const LOCKFILES = [
   "pnpm-lock.yaml",
   "package-lock.json",
@@ -27,230 +19,302 @@ const LOCKFILES = [
   "node_modules/.yarn-state.yml",
   "node_modules/.yarn-integrity",
 ];
-/** An install writes for seconds. It has ended when nothing changes for so long. */
-const QUIET_MS = 1000;
-const LISTS = [
-  "dependencies",
-  "devDependencies",
-  "optionalDependencies",
-  "peerDependencies",
-];
+const LISTS = ["dependencies", "optionalDependencies", "peerDependencies"];
+const QUIET_MS = 300;
 
-interface Installed {
-  /** The real folder. */
+interface Package {
   folder: string;
-  /** Other for a file that was written again, also with the same version. */
-  stamp: string;
-  version: string | null;
+  version: string;
+  /** Includes the link that selected this package. */
+  entry: string;
 }
 
-/** One line of a `package.json`, and the package that it leads to. */
-interface Listed {
-  from: string;
-  name: string;
-  installed: Installed;
+interface Snapshot {
+  packages: Map<string, Package>;
+  files: Map<string, string>;
+  locks: Map<string, string | undefined>;
 }
 
 export type InstalledState =
   | { kind: "same" }
-  /** An install runs, or has just ended. */
   | { kind: "waiting" }
-  | { kind: "changed"; reason: string };
+  | { kind: "changed"; reason: string; file: string };
 
 export interface InstalledPackages {
-  /** Follows the packages that the `package.json` in this folder lists. */
   follow: (folder: string) => void;
-  /** Compares with the packages of before. Cheap while no install runs. */
   look: () => InstalledState;
+  fingerprint: () => string;
 }
 
+/** Keep the stamps of before, including while an install pauses. */
 export function createInstalledPackages({
   root,
-  waitMs,
   quietMs = QUIET_MS,
   now = Date.now,
 }: {
   root: string;
-  /** How long a package can be missing during an install. */
-  waitMs: number;
+  /** Kept for callers that also set a watcher timeout. */
+  waitMs?: number;
   quietMs?: number;
   now?: () => number;
 }): InstalledPackages {
-  /** The folders that a loaded file has a `package.json` in. */
-  const followed = new Set<string>();
-  const listed = new Map<string, Listed>();
-  /** The stamps after the last comparison. */
-  let settled = new Map<string, string | undefined>();
-  let install: {
-    stamps: Map<string, string | undefined>;
-    /** When a stamp changed last. */
-    at: number;
-  } | null = null;
+  const followed = new Set(ancestors(pathOf(root)));
+  const manifests = new Map<
+    string,
+    { stamp: string | undefined; value: Manifest }
+  >();
+  let pending: { at: number; key: string } | null = null;
 
-  /** Adds what is new, and leaves the packages of before as they are. */
-  function addNew() {
-    const open = [...followed];
-    const seen = new Set(open);
-    for (let from = open.pop(); from !== undefined; from = open.pop())
-      for (const name of namesIn(from, followed.has(from))) {
-        const key = `${from}\0${name}`;
-        const known = listed.get(key);
-        const installed = known?.installed ?? find(name, from);
-        if (installed === null) continue;
-        if (known === undefined) listed.set(key, { from, name, installed });
-        if (seen.has(installed.folder)) continue;
-        seen.add(installed.folder);
-        open.push(installed.folder);
-      }
+  function manifest(folder: string): Manifest {
+    const file = join(folder, "package.json");
+    const stamp = stampOf(file);
+    const before = manifests.get(folder);
+    if (before && before.stamp === stamp) return before.value;
+    const value = readManifest(file);
+    manifests.set(folder, { stamp, value });
+    return value;
   }
 
-  /** The stamp of each file that every install of a listed package changes. */
-  function readStamps() {
-    const stamps = new Map<string, string | undefined>();
-    for (let folder = pathOf(root); ; folder = dirname(folder)) {
-      for (const name of LOCKFILES) {
-        const file = join(folder, name);
-        stamps.set(file, stampOf(file));
+  function scan(): Snapshot {
+    const packages = new Map<string, Package>();
+    const files = new Map<string, string>();
+    const locks = new Map<string, string | undefined>();
+    const seen = new Set(followed);
+    const queue = [...followed];
+    const installed = new Set<string>();
+    for (const from of queue) {
+      const info = manifest(from);
+      const local = !from.split("/").includes("node_modules");
+      if (local)
+        for (const lock of LOCKFILES) {
+          const file = join(from, lock);
+          locks.set(file, stampOf(file));
+        }
+      const keys = local ? [...LISTS, "devDependencies"] : LISTS;
+      const names = new Set(keys.flatMap((key) => info.names.get(key) ?? []));
+      for (const name of names) {
+        const resolved = find(name, from);
+        if (resolved === null) continue;
+        const { folder, entry } = resolved;
+        const version = manifest(folder).version;
+        packages.set(`${from}\0${name}`, { ...resolved, version });
+        if (
+          entry.split("/").includes("node_modules") &&
+          folder.split("/").includes("node_modules")
+        )
+          installed.add(folder);
+        if (seen.has(folder)) continue;
+        seen.add(folder);
+        queue.push(folder);
+        if (!folder.split("/").includes("node_modules"))
+          for (const parent of ancestors(dirname(folder))) {
+            if (seen.has(parent)) continue;
+            seen.add(parent);
+            queue.push(parent);
+          }
       }
-      if (dirname(folder) === folder) break;
     }
-    for (const { from, name } of listed.values()) {
-      if (!followed.has(from)) continue;
-      const file = join(folderOf(name, from) ?? from, "package.json");
-      stamps.set(`${from}\0${name}`, stampOf(file));
-    }
-    return stamps;
+    for (const folder of installed) stampTree(folder, files);
+    return { packages, files, locks };
   }
 
-  /** The packages of before that are other ones now, or gone. */
-  function compare(): { gone: Listed | null; reason: string | null } {
-    const isThere = new Map<string, boolean>();
-    let gone: Listed | null = null;
-    for (const one of listed.values()) {
-      const { from, name, installed } = one;
-      if (!isThere.has(from))
-        isThere.set(
-          from,
-          followed.has(from) ||
-            stampOf(join(from, "package.json")) !== undefined,
-        );
-      // Then the line that led to this folder says so.
-      if (!isThere.get(from)) continue;
-      const next = find(name, from);
-      if (next === null) {
-        gone ??= one;
-        continue;
-      }
-      if (next.folder === installed.folder && next.stamp === installed.stamp)
-        continue;
-      return {
-        gone: null,
-        reason:
-          next.version === installed.version
-            ? `The package ${name} was installed again.`
-            : `The package ${name} changed from ${installed.version} to ${next.version}.`,
-      };
-    }
-    return { gone, reason: gone && `The package ${gone.name} is gone.` };
-  }
+  let before = scan();
 
   return {
     follow(folder) {
-      if (followed.has(folder)) return;
-      followed.add(folder);
-      addNew();
-      if (install === null) settled = readStamps();
+      const added = ancestors(pathOf(folder)).filter(
+        (parent) => !followed.has(parent),
+      );
+      if (added.length === 0) return;
+      for (const parent of added) followed.add(parent);
+      const previousFolders = new Set(
+        [...before.packages.values()].map(({ folder }) => folder),
+      );
+      const current = scan();
+      // A new scope must never replace the stamps of an older one.
+      for (const [key, pkg] of current.packages)
+        if (!before.packages.has(key)) before.packages.set(key, pkg);
+      for (const [file, stamp] of current.files)
+        if (
+          !ancestors(dirname(file)).some((parent) =>
+            previousFolders.has(parent),
+          )
+        )
+          before.files.set(file, stamp);
     },
     look() {
-      const stamps = readStamps();
-      if (install === null) {
-        if (isSame(stamps, settled)) return { kind: "same" };
-        install = { stamps, at: now() };
-        return { kind: "waiting" };
+      const current = scan();
+      const change = findChange(before, current);
+      if (change === null) {
+        before = current;
+        pending = null;
+        return { kind: "same" };
       }
-      if (!isSame(stamps, install.stamps)) {
-        install = { stamps, at: now() };
-        return { kind: "waiting" };
-      }
-      const quiet = now() - install.at;
-      if (quiet < quietMs) return { kind: "waiting" };
-      const isLate = quiet > waitMs;
-      const hasGap = [...settled].some(
-        ([key, stamp]) => stamp !== undefined && !stamps.get(key),
+      const key = JSON.stringify([
+        change,
+        current.files.get(change.file),
+        [...current.locks],
+      ]);
+      const at = now();
+      if (pending?.key !== key) pending = { at, key };
+      return at - pending.at < quietMs
+        ? { kind: "waiting" }
+        : {
+            kind: "changed",
+            ...change,
+            reason: change.reason.replace(
+              change.file,
+              fromRoot(root, change.file),
+            ),
+          };
+    },
+    fingerprint() {
+      return sha256(
+        JSON.stringify([
+          [...before.packages]
+            .filter(([, pkg]) => pkg.folder.split("/").includes("node_modules"))
+            .sort(),
+          [...before.files].sort(),
+        ]),
       );
-      if (hasGap && !isLate) return { kind: "waiting" };
-      const { gone, reason } = compare();
-      if (gone !== null && !isLate) return { kind: "waiting" };
-      if (reason !== null) return { kind: "changed", reason };
-      addNew();
-      settled = readStamps();
-      install = null;
-      return { kind: "same" };
     },
   };
 }
 
-function isSame(
-  left: ReadonlyMap<string, string | undefined>,
-  right: ReadonlyMap<string, string | undefined>,
-): boolean {
-  return (
-    left.size === right.size &&
-    [...left].every(([key, stamp]) => right.get(key) === stamp)
-  );
+function findChange(
+  before: Snapshot,
+  current: Snapshot,
+): { file: string; reason: string } | null {
+  const known = new Set<string>();
+  for (const [key, previous] of before.packages) {
+    const name = key.slice(key.indexOf("\0") + 1);
+    const next = current.packages.get(key);
+    // Removing a declaration does not remove the package or change its files.
+    if (!next && stampOf(join(previous.folder, "package.json")) !== undefined)
+      continue;
+    if (
+      next &&
+      next.folder === previous.folder &&
+      next.version === previous.version
+    ) {
+      if (previous.folder.split("/").includes("node_modules"))
+        known.add(previous.folder);
+      continue;
+    }
+    const file = join(next?.folder ?? previous.folder, "package.json");
+    const reason = !next
+      ? `The package ${name} is gone.`
+      : next.version === previous.version
+        ? `The package ${name} was installed again.`
+        : `The package ${name} changed from ${previous.version} to ${next.version}.`;
+    return { file, reason };
+  }
+  for (const [file, stamp] of before.files)
+    if (current.files.get(file) !== stamp && stampOf(file) !== stamp)
+      return edited(file);
+  // Adding a file inside an existing package can change its imports too.
+  const seen = new Set<string>();
+  for (const file of current.files.keys()) {
+    if (before.files.has(file)) continue;
+    for (const folder of ancestors(dirname(file))) {
+      if (known.has(folder)) return edited(file);
+      if (seen.has(folder)) break;
+      seen.add(folder);
+    }
+  }
+  return null;
 }
 
-/** The folder of a package in `node_modules`, where Node looks for it. */
-function folderOf(name: string, from: string): string | null {
-  for (let folder = from; ; folder = dirname(folder)) {
-    const found = join(folder, "node_modules", name);
-    if (statSync(join(found, "package.json"), { throwIfNoEntry: false }))
-      return found;
-    if (dirname(folder) === folder) return null;
+function edited(file: string) {
+  return { file, reason: `An installed file changed. ${file}` };
+}
+
+function ancestors(folder: string): string[] {
+  const found = [];
+  for (let current = pathOf(folder); ; current = pathOf(dirname(current))) {
+    found.push(current);
+    if (pathOf(dirname(current)) === current) return found;
   }
 }
 
-function find(name: string, from: string): Installed | null {
-  const link = folderOf(name, from);
-  if (link === null) return null;
+/** Follow dependencies where Node resolves them, including pnpm's real folders. */
+function find(
+  name: string,
+  from: string,
+): Pick<Package, "entry" | "folder"> | null {
+  for (const folder of ancestors(from)) {
+    const entry = pathOf(folder, "node_modules", name);
+    if (!statSync(join(entry, "package.json"), { throwIfNoEntry: false }))
+      continue;
+    try {
+      return { entry, folder: pathOf(realpathSync.native(entry)) };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function stampTree(
+  folder: string,
+  stamps: Map<string, string>,
+  seen = new Set<string>(),
+) {
+  let entries;
   try {
-    const folder = realpathSync.native(link);
-    const file = join(folder, "package.json");
-    // Not the time of the last status change. A package manager that links its
-    // files changes that one in every project.
-    const { ino, mtimeMs, size } = statSync(file);
-    const { version } = readManifest(file);
-    return {
-      folder,
-      stamp: `${ino} ${mtimeMs} ${size}`,
-      version: typeof version === "string" ? version : null,
-    };
+    const real = realpathSync.native(folder);
+    if (seen.has(real)) return;
+    seen.add(real);
+    entries = readdirSync(folder, { withFileTypes: true });
   } catch {
-    // The install replaces it now.
-    return null;
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name === "node_modules") continue;
+    const file = join(folder, entry.name);
+    if (entry.isDirectory()) stampTree(file, stamps, seen);
+    else {
+      const link = entry.isSymbolicLink()
+        ? lstatSync(file, { throwIfNoEntry: false })
+        : undefined;
+      const stamp = stampOf(file);
+      if (
+        entry.isSymbolicLink() &&
+        statSync(file, { throwIfNoEntry: false })?.isDirectory()
+      )
+        stampTree(file, stamps, seen);
+      if (stamp !== undefined || link)
+        stamps.set(
+          file,
+          link ? `${stamp ?? ""} ${link.ctimeMs} ${link.ino}` : (stamp ?? ""),
+        );
+    }
   }
 }
 
-function namesIn(folder: string, isFollowed: boolean): string[] {
-  const manifest = readManifest(join(folder, "package.json"));
-  const lists = LISTS.filter((one) => isFollowed || one !== "devDependencies");
-  return [
-    ...new Set(
-      lists.flatMap((list) => {
-        const names = manifest[list];
-        return isRecord(names) ? Object.keys(names) : [];
-      }),
-    ),
-  ];
+interface Manifest {
+  names: Map<string, string[]>;
+  version: string;
 }
 
-function readManifest(file: string): Record<string, unknown> {
+function readManifest(file: string): Manifest {
+  const names = new Map<string, string[]>();
   try {
     const value: unknown = JSON.parse(readText(file) ?? "");
-    return isRecord(value) ? value : {};
+    if (isRecord(value)) {
+      for (const key of [...LISTS, "devDependencies"]) {
+        const list = value[key];
+        if (isRecord(list)) names.set(key, Object.keys(list));
+      }
+      return {
+        names,
+        version: typeof value.version === "string" ? value.version : "unknown",
+      };
+    }
   } catch {
-    return {};
+    // A package manager may be replacing the file now.
   }
+  return { names, version: "unknown" };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

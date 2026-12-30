@@ -27,8 +27,6 @@ export interface Reports {
   report: (found: Report & { result: StoryResult }) => void;
   /** Files of the item changed, so what came just before says nothing. */
   takeBack: (item: Pick<ReviewItem, "id">) => void;
-  /** Storybook starts again, so the last results of all items say nothing. */
-  takeBackAll: () => void;
   /** Sends what waits. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
   failure: Failure | null;
@@ -63,7 +61,6 @@ export function useChecks(
       queue.add(found);
     },
     takeBack: ({ id }: Pick<ReviewItem, "id">) => queue.takeBack(id),
-    takeBackAll: () => queue.takeBackAll(),
     flush: () => queue.flush(),
   }));
   const { frames, ...checks } = useCheckRun(

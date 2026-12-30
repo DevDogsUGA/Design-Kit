@@ -4,6 +4,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type { RestartCause } from "../storybook/review-settings";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { detectColorSchemes } from "../cli/doctor";
@@ -86,6 +87,8 @@ import {
 import { followMoves, waitingComments } from "./moves";
 import { own } from "./values";
 
+const PROOF_CHANGED =
+  "The preview can show old code. Look at the new preview, then try again.";
 const UNVERIFIED =
   "The app's files change at the moment. Try again when the approval or the command ends.";
 const NOT_READY =
@@ -106,7 +109,12 @@ export interface ReviewBook {
   /** An agent does not see the drafts and unsent comments of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
   /** Resolves when the action is saved. An approval can take minutes. */
-  act: (action: BookAction, actor: Actor) => Promise<ActionResult>;
+  act: (
+    action: BookAction,
+    actor: Actor,
+    prove?: () => Promise<boolean>,
+  ) => Promise<ActionResult>;
+  takeBackPreviewEvidence: (cause: RestartCause) => Promise<void>;
   /** An agent says that a sent change is in the code. */
   markAddressed: (
     change: { decision: string; text: string; version?: string },
@@ -650,24 +658,30 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return error === null ? { ok: true, state } : { ok: false, error, state };
   };
 
-  async function run(action: BookAction, actor: Actor): Promise<ActionResult> {
+  async function run(
+    action: BookAction,
+    actor: Actor,
+    prove?: () => Promise<boolean>,
+  ): Promise<ActionResult> {
     const refusal = refuseActor(actor, action);
     if (refusal !== null) return answer(await readCurrent(), actor, refusal);
     switch (action.type) {
       case "approve":
-        return approve(action);
+        return approve(action, prove);
       case "withdraw":
         return enqueue(() => withdraw(action));
       default:
-        return enqueue(() => save(action, actor));
+        return enqueue(() => save(action, actor, prove));
     }
   }
 
   async function save(
     action: SavedAction,
     actor: Actor,
+    prove?: () => Promise<boolean>,
   ): Promise<ActionResult> {
     const current = await refresh();
+    if (prove && !(await prove())) return fail(current, PROOF_CHANGED);
     const isJudgment =
       action.type === "mark-variations" || action.type === "report-checks";
     const blocked = isJudgment ? blockedText(current) : current.unrecovered;
@@ -736,11 +750,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return { ...plan, version: sha256(JSON.stringify(plan.files)) };
   }
 
-  async function approve({
-    item: id,
-    ...seen
-  }: Extract<BookAction, { type: "approve" }>): Promise<ActionResult> {
-    const begun = await enqueue(() => beginApproval(id, seen));
+  async function approve(
+    { item: id, ...seen }: Extract<BookAction, { type: "approve" }>,
+    prove?: () => Promise<boolean>,
+  ): Promise<ActionResult> {
+    const begun = await enqueue(() => beginApproval(id, seen, prove));
     if ("result" in begun) return begun.result;
     const { item, current, planned, lock } = begun;
     const { facts, config: approvedConfig } = current.snapshot;
@@ -765,6 +779,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
             approval,
           );
           // An agent may edit a design until the last moment.
+          if (prove && !(await prove())) return PROOF_CHANGED;
           const edited = changedFiles(bytes, hashBytes(appDir, paths));
           return edited.length > 0
             ? `${edited.join(", ")} changed during the approval. Compare the designs again.`
@@ -935,6 +950,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   async function beginApproval(
     id: string,
     seen: { source: string; plan: string },
+    prove?: () => Promise<boolean>,
   ): Promise<
     | { result: ActionResult }
     | {
@@ -985,6 +1001,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
             hasOtherPlan: true,
           },
         };
+      if (prove && !(await prove())) return refused(current, PROOF_CHANGED);
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
       tester.update([]);
@@ -1126,12 +1143,51 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  const act = (action: BookAction, actor: Actor) =>
-    track(() => run(action, actor));
+  const act = (
+    action: BookAction,
+    actor: Actor,
+    prove?: () => Promise<boolean>,
+  ) => track(() => run(action, actor, prove));
+  function takeBackPreviewEvidence(cause: RestartCause): Promise<void> {
+    return track(() =>
+      enqueue(async () => {
+        const facts = last?.facts;
+        if (cause.kind === "file" && cause.file !== null && facts) {
+          const file = cause.file;
+          if (
+            Object.values(facts.sources).some(({ files }) =>
+              Object.hasOwn(files, file),
+            )
+          )
+            return;
+        }
+        const { approvals } = await files.readApprovals(appDir);
+        await store.update((saved) => {
+          const review = facts && createReview(facts, saved);
+          const keep = <T>(entries: Record<string, T>): Record<string, T> =>
+            Object.fromEntries(
+              Object.entries(entries).filter(
+                ([id]) =>
+                  (review?.isCovered(id) ?? false) ||
+                  (review?.item(id) === undefined &&
+                    Object.hasOwn(approvals, id)),
+              ),
+            );
+          const checks = keep(saved.checks);
+          const approved = keep(saved.approved);
+          return isDeepStrictEqual(checks, saved.checks) &&
+            isDeepStrictEqual(approved, saved.approved)
+            ? saved
+            : { ...saved, checks, approved };
+        });
+      }),
+    );
+  }
   return {
     readState: async (actor = { role: "reviewer" }) =>
       viewOf(await track(readCurrent), actor),
     act,
+    takeBackPreviewEvidence,
     waitForEvents,
     readLastEvent: async () => (await store.read()).saved.lastEvent,
     noteAgent: () => {

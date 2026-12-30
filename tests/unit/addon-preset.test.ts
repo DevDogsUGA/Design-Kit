@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -393,7 +394,65 @@ export function changeDetectionAdapter() {
     }
   });
 
-  it("removes the prepared packages of the folder that the app set after an install", async () => {
+  it("forces preparation on the first run and leaves the shared optimizer cache alone on the next run", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-force-")));
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+    const packageFile = join(root, "node_modules/dep/package.json");
+    const cacheDir = join(root, "shared");
+    const builder = join(root, "builder.mjs");
+    try {
+      mkdirSync(dirname(packageFile), { recursive: true });
+      mkdirSync(join(cacheDir, "deps"), { recursive: true });
+      writeFileSync(
+        join(cacheDir, "deps/_metadata.json"),
+        "ordinary Storybook",
+      );
+      writeFileSync(
+        join(root, "package.json"),
+        '{"dependencies":{"dep":"1.0.0"}}',
+      );
+      writeFileSync(packageFile, '{"version":"1.0.0"}');
+      writeFileSync(
+        builder,
+        `export const changeDetectionAdapter = () => ({
+        getResolveConfig: async () => ({ projectRoot: ${JSON.stringify(root)}, alias: [] }),
+        onFileChange() {},
+      });`,
+      );
+      vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
+      const begin = () => {
+        experimental_devServer(
+          { use() {} },
+          { presets: { apply: async () => ({ builder }) } },
+        );
+        const config = viteFinal({ root, plugins: [] });
+        return resolveConfig(
+          { ...config, configFile: false, cacheDir, optimizeDeps: {} },
+          "serve",
+        );
+      };
+      const first = await begin();
+      expect(first.optimizeDeps.force).toBe(true);
+      expect(
+        first.plugins.some(({ name }) => name === "design-kit-read-settings"),
+      ).toBe(false);
+      await previewHead("");
+      const next = await begin();
+      expect(next.optimizeDeps.force).toBe(false);
+      expect(readFileSync(join(cacheDir, "deps/_metadata.json"), "utf8")).toBe(
+        "ordinary Storybook",
+      );
+      writeFileSync(packageFile, '{"version":"2.0.0"}');
+      const changed = await begin();
+      expect(changed.optimizeDeps.force).toBe(true);
+      await previewHead("");
+    } finally {
+      await previewHead("");
+      cwd.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("leaves the metadata in the folder the app set when a package restart begins", async () => {
     const appDir = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-dep-")));
     const write = (name: string, text: string) => {
       mkdirSync(dirname(join(appDir, name)), { recursive: true });
@@ -437,7 +496,7 @@ export function changeDetectionAdapter() {
       expect(existsSync(own)).toBe(true);
       install("2.0.0");
       await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(86), 8000);
-      expect(existsSync(own)).toBe(false);
+      expect(existsSync(own)).toBe(true);
     } finally {
       Object.defineProperty(process, "exit", {
         value: realExit,
