@@ -1,6 +1,6 @@
 /**
- * The files that differ between two commits, for the review page and for the
- * notes. Git reads only its own objects here, so no filter, no other diff program
+ * The files that differ between two commits, for gate.json and the notes.
+ * Git reads only its own objects here, so no filter, no other diff program
  * and no attribute of the pull request takes part. A file that the pull request
  * calls binary in `.gitattributes` still shows its text.
  */

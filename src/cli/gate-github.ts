@@ -24,8 +24,8 @@ import {
   listGitHubBelow,
   readGitHubHead,
 } from "../host/github";
+import { listGitHubOpenPulls } from "../host/github-pulls";
 import { HostError } from "../host/types";
-import { createGitHubPulls } from "../publish/pulls";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
 import { type GitHubGateOptions, reportOf } from "./gate";
@@ -129,14 +129,14 @@ export async function runGitHubGate(
       client: createGitHubClient(pull),
       readHead: () => readGitHubHead(pull),
       listOthers: async (commit) =>
-        (await createGitHubPulls(host).listOpen())
+        (await listGitHubOpenPulls(host))
           .filter(
             ({ number, head }) => head === commit && number !== options.pull,
           )
           .map(({ number }) => number),
       listBelow: () => listGitHubBelow(pull),
       gatekeeper: createGitHubGatekeeper(host),
-      url: options.pageUrl ?? runUrlOf(env),
+      url: runUrlOf(env),
       isRecheck: options.recheck === true,
       save,
       withFiles: async (change, attempt, use) => {

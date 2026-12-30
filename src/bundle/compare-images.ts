@@ -1,16 +1,13 @@
-/**
- * Finds the part of two pictures that has something in it, and compares it. The
- * review page names both limits, so this file is safe to load in a browser.
- */
+/** Compares the parts of two pictures that contain visible pixels. */
 import type { Picture } from "./png";
 
 /** A channel has 256 steps. Up to this many are no difference. */
-export const SMALL_STEP = 3;
+const SMALL_STEP = 3;
 /**
  * With fewer different pixels, two pictures are the same. It is no part of all
  * pixels, because a round corner is a very small part of a wide picture.
  */
-export const SAME_BELOW = 10;
+const SAME_BELOW = 10;
 /** Empty pixels around the content. */
 const MARGIN = 16;
 

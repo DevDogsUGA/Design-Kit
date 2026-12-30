@@ -1,7 +1,7 @@
 /**
  * A script for the preview page of a bundle. Storybook serves the public folder
  * of an app from the root of its own server, so a story can write
- * `<img src="/logo.png">`. A published preview is in a folder of a site, and
+ * `<img src="/logo.png">`. A bundled preview can be in a folder of a site, and
  * there the browser would look at the root of that site. Vite corrects only what
  * it reads itself, such as a style sheet. So this script puts the folder in front
  * of such an address, also in an inline style. It is a text, because it has to

@@ -21,7 +21,7 @@ import {
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
-import { addSkillPointer } from "../../src/cli/init";
+import { addSkillPointer, ProjectFiles } from "../../src/cli/init";
 import {
   runUpdate,
   type UpdateDeps,
@@ -31,6 +31,7 @@ import {
   type DesignKitConfig,
   readDesignKitConfig,
 } from "../../src/core/config";
+import { FileTransaction } from "../../src/core/transaction";
 import { KIT_VERSION } from "../../src/core/version";
 import {
   withRunner,
@@ -201,6 +202,95 @@ describe("what only init writes", () => {
     }
     rmSync(join(app, ".gitignore"));
     expect(await messages()).toHaveLength(1);
+  });
+});
+
+describe("a file that someone saves during the update", () => {
+  const MAIN = ".storybook/main.ts";
+  const OLD = "// Older\n";
+  const MINE = "// Mine\n";
+  const LATE = "// Late\n";
+  /** Files that the update left next to the config of Storybook. */
+  const others = () =>
+    readdirSync(dirname(join(app, MAIN)))
+      .filter((name) => name.includes("main") && name !== "main.ts")
+      .map((name) => `${dirname(MAIN)}/${name}`);
+  const onWrite = (before: () => void, after: () => void = () => undefined) => {
+    const change = FileTransaction.prototype.write;
+    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
+      this: FileTransaction,
+      ...args
+    ) {
+      before();
+      change.apply(this, args);
+      after();
+    });
+  };
+
+  beforeEach(() => {
+    write(MAIN, OLD);
+    writeConfig({
+      kitVersion: "0.5.0",
+      templateHashes: { [MAIN]: sha256(OLD) },
+    });
+  });
+
+  it("replaces the file when nobody does", async () => {
+    expect((await update()).updated).toContain(MAIN);
+    expect(read(MAIN)).not.toBe(OLD);
+  });
+
+  it.each([
+    [
+      "after update read it",
+      () => {
+        const plain = ProjectFiles.prototype.read;
+        vi.spyOn(ProjectFiles.prototype, "read").mockImplementation(function (
+          this: ProjectFiles,
+          path,
+        ) {
+          const before = plain.call(this, path);
+          if (path === MAIN) write(MAIN, MINE);
+          return before;
+        });
+      },
+    ],
+    ["directly before the write", () => onWrite(() => write(MAIN, MINE))],
+  ])("keeps an edit from %s, and stops", async (_, save) => {
+    save();
+    const result = await update();
+    vi.restoreAllMocks();
+    expect(result).toMatchObject({ ok: false, exitCode: 1 });
+    expect(updateDiagnostics(result)).toMatchObject([
+      { id: "update.file-changed", file: MAIN },
+    ]);
+    expect(result.updated).not.toContain(MAIN);
+    expect(read(MAIN)).toBe(MINE);
+    expect(others()).toEqual([]);
+    // So the next command still says that an update is due.
+    expect(readDesignKitConfig(app)).toMatchObject({
+      kitVersion: "0.5.0",
+      templateHashes: { [MAIN]: sha256(OLD) },
+    });
+  });
+
+  it("names the file with an edit that could not stay at its path", async () => {
+    onWrite(
+      () => undefined,
+      () => {
+        // One program still has the old file open, and another saves the new one.
+        for (const path of others()) write(path, LATE);
+        write(MAIN, MINE);
+      },
+    );
+    const result = await update();
+    vi.restoreAllMocks();
+    const [copy = "", ...rest] = others();
+    expect(rest).toEqual([]);
+    expect([read(MAIN), read(copy)].sort()).toEqual([LATE, MINE]);
+    expect(updateDiagnostics(result)).toMatchObject([
+      { id: "update.file-changed", message: expect.stringContaining(copy) },
+    ]);
   });
 });
 

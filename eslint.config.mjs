@@ -33,7 +33,6 @@ export default defineConfig([
       "src/prototype/**",
       "src/storybook/**",
       "src/theme/**",
-      "src/review/page/**",
       "src/review/ui/**",
       "src/review/design-check.ts",
       "src/bundle/bundle-file.ts",

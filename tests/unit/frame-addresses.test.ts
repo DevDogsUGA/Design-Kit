@@ -22,8 +22,8 @@ const load = (page: string, name: "src" | "srcset", text: string): unknown =>
 const PAGE = "/kit/pr-12/storybook-1a/iframe.html";
 const FOLDER = "/kit/pr-12/storybook-1a/";
 
-// The check of the review page in a browser covers the elements of a page.
-describe("the addresses in a published preview", () => {
+// No test here covers the elements of a page, because they need a browser.
+describe("the addresses in a preview below the root of a site", () => {
   it.each([
     ["/logo.png", `${FOLDER}logo.png`],
     [`${FOLDER}logo.png`, `${FOLDER}logo.png`],

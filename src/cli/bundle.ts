@@ -27,8 +27,8 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import { toPosixPath } from "../core/stories";
-import { shownName } from "../publish/errors";
-import { formatSize, PUBLISH_LIMITS, walk } from "../publish/files";
+import { shownName } from "../bundle/shown-name";
+import { formatSize, walk } from "../bundle/files";
 import { findStorybook } from "../review/storybook";
 import { OWN_ORIGIN } from "../storybook/review-settings";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
@@ -40,7 +40,7 @@ export interface BundleOptions extends SharedCliOptions {
   /** Full commit ids. */
   head: string | undefined;
   base: string | undefined;
-  /** Origin of the review page. Without it, the bundle's own origin counts. */
+  /** Origin allowed to inspect previews. Defaults to the bundle's origin. */
   pageOrigin: string | undefined;
   /** A JSON report of Vitest. */
   storyTests: string | undefined;
@@ -105,9 +105,9 @@ export async function runBundle(
     });
   // The build takes minutes, so the command also asks before it.
   if (isMountPoint(out))
-    return refuse(result, 2, describeMountPoint("bundle", options.out));
+    return refuse(result, 2, describeMountPoint(options.out));
   result.diagnostics.push(
-    ...describeRecovered("bundle", options.out, recoverOutput(out)),
+    ...describeRecovered(options.out, recoverOutput(out)),
   );
   const refusal = refusalOfFolder(out);
   if (refusal !== null) return refuseFolder(refusal);
@@ -194,7 +194,7 @@ export async function runBundle(
   });
   switch (replaced.kind) {
     case "written":
-      result.diagnostics.push(...describeKept("bundle", replaced.kept));
+      result.diagnostics.push(...describeKept(replaced.kept));
       return result;
     case "failed":
       return replaced.problem;
@@ -205,17 +205,17 @@ export async function runBundle(
 
 /** The bundle works in another place, so such a file is only a warning here. */
 function listTooLarge(storybook: string): Diagnostic[] {
-  const { fileBytes } = PUBLISH_LIMITS;
+  const maxFileBytes = 100 * 1024 * 1024;
   return [...walk(storybook)].flatMap(({ path, kind }): Diagnostic[] => {
     if (kind !== "file") return [];
     const { size } = lstatSync(join(storybook, path));
-    return size <= fileBytes
+    return size <= maxFileBytes
       ? []
       : [
           {
             id: "bundle.file-too-large",
             severity: "warning",
-            message: `${shownName(`${STORYBOOK_FOLDER}/${path}`)} has ${formatSize(size)}, and GitHub takes no file over 100 MiB. design-kit publish refuses this bundle.`,
+            message: `${shownName(`${STORYBOOK_FOLDER}/${path}`)} has ${formatSize(size)} and exceeds GitHub's file limit of 100 MiB.`,
             fix: "Make the file smaller, or load it from another site.",
           },
         ];

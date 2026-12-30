@@ -1,16 +1,16 @@
 /**
- * The parts of a Git host that the design review uses. A page and a trusted job
- * have different tokens and different trust, so each has an interface of its own.
- * This file and every other one here except `local.ts` runs in a browser.
+ * The parts of a Git host that the design review uses. Clients read changes
+ * and reviews. Gatekeepers read roles and set commit statuses. All host modules
+ * except `local.ts` can run in a browser.
  */
 
 export const HOST_NAMES = ["github", "gitlab", "local"] as const;
-/** The person or the workflow names the host. No code guesses it from a URL. */
+/** Callers choose the host explicitly. */
 export type HostName = (typeof HOST_NAMES)[number];
 
 /**
- * For the page. A part that the host or the token cannot do is absent, so no
- * method does nothing. Every method rejects with a `HostError`.
+ * Access to changes and reviews. A part that the host or the token cannot do is
+ * absent, so no method does nothing. Every method rejects with a `HostError`.
  */
 export interface ReviewClient {
   readonly host: HostName;

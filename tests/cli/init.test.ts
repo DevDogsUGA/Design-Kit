@@ -39,7 +39,6 @@ import {
   writeDesignKitConfig,
 } from "../../src/core/config";
 import { PromptCancelledError } from "../../src/core/notifier";
-import { FileTransaction } from "../../src/core/transaction";
 import { KIT_VERSION } from "../../src/core/version";
 import { readThemeSwitch } from "../../src/review/site-theme";
 import {
@@ -48,7 +47,10 @@ import {
   YARN_BERRY_LOCKFILE,
 } from "../unit/package-managers";
 
-const prompts = vi.hoisted(() => ({ multiselect: vi.fn() }));
+const prompts = vi.hoisted(() => ({
+  confirm: vi.fn(async () => false),
+  multiselect: vi.fn(),
+}));
 vi.mock("@clack/prompts", () => prompts);
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -2550,305 +2552,25 @@ describe("project detection", () => {
   });
 });
 
-describe("the workflows of the design review", () => {
-  const BUILD = ".github/workflows/design-build.yml";
-  const REVIEW = ".github/workflows/design-review.yml";
-  const terminal = { env: {}, stdinIsTTY: true, stdoutIsTTY: true };
-  const createRepository = (folder = app) =>
-    spawnSync("git", ["init", "--quiet", folder]);
-  const hashes = () => readDesignKitConfig(app).templateHashes ?? {};
-  /** An editor saves the file right after the command read it. */
-  const saveAfterRead = (path: string, text: string) =>
-    vi.spyOn(ProjectFiles.prototype, "read").mockImplementation((name) => {
-      const before = exists(name) ? read(name) : null;
-      if (name === path) write(path, text);
-      return before;
-    });
-  const update = () =>
-    runUpdate(
-      {
-        ...{ cwd: app, yes: true, json: false, dryRun: false },
-        ...{ onPrepare: false, checkComponents: false },
-        applyComponents: false,
-      },
-      { run: createRun(), terminal, stderr: () => undefined },
-    );
-
-  /** Saves the file directly before Design-Kit writes it. */
-  const saveBeforeWrite = (path: string, text: string) => {
-    const change = FileTransaction.prototype.write;
-    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
-      this: FileTransaction,
-      ...args
-    ) {
-      if (args[0] === join(app, path)) write(path, text);
-      change.apply(this, args);
-    });
-    const plain = ProjectFiles.prototype.write;
-    vi.spyOn(ProjectFiles.prototype, "write").mockImplementation(function (
+describe("a file that appears while init runs", () => {
+  it("stays as it is", async () => {
+    const path = ".storybook/preview.ts";
+    writeProject();
+    const plain = ProjectFiles.prototype.create;
+    vi.spyOn(ProjectFiles.prototype, "create").mockImplementation(function (
       this: ProjectFiles,
       ...args
     ) {
-      if (args[0] === path) write(path, text);
-      plain.apply(this, args);
+      if (args[0] === path) write(path, "// Mine\n");
+      return plain.apply(this, args);
     });
-  };
-
-  it.each([
-    ["after update read it", saveAfterRead],
-    ["directly before the write", saveBeforeWrite],
-  ])("stops an update when someone edits the file %s", async (_, save) => {
-    createRepository();
-    writeProject();
-    await init({ githubWorkflows: true });
-    const old = "name: Older\n";
-    write(REVIEW, old);
-    const config = readDesignKitConfig(app);
-    writeDesignKitConfig(app, {
-      ...config,
-      kitVersion: "0.5.0",
-      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
-    });
-    save(REVIEW, "name: Mine\n");
-    const result = await update();
-    vi.restoreAllMocks();
-    expect(result.updated).not.toContain(REVIEW);
-    expect(readdirSync(dirname(join(app, REVIEW))).sort()).toEqual([
-      "design-build.yml",
-      "design-review.yml",
-    ]);
-    expect(result).toMatchObject({
-      ...{ ok: false, exitCode: 1 },
-      diagnostics: [{ id: "update.file-changed", file: REVIEW }],
-    });
-    expect(read(REVIEW)).toBe("name: Mine\n");
-    expect(hashes()[REVIEW]).toBe(sha256(old));
-    // So the next command still says that an update is due.
-    expect(readDesignKitConfig(app).kitVersion).toBe("0.5.0");
-  });
-
-  it("names the file with an edit that could not stay at its path", async () => {
-    createRepository();
-    writeProject();
-    await init({ githubWorkflows: true });
-    const old = "name: Older\n";
-    write(REVIEW, old);
-    writeDesignKitConfig(app, {
-      ...readDesignKitConfig(app),
-      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
-    });
-    const folder = dirname(REVIEW);
-    const others = () =>
-      readdirSync(join(app, folder))
-        .map((name) => `${folder}/${name}`)
-        .filter((path) => path !== REVIEW && path !== BUILD);
-    const change = FileTransaction.prototype.write;
-    vi.spyOn(FileTransaction.prototype, "write").mockImplementation(function (
-      this: FileTransaction,
-      ...args
-    ) {
-      change.apply(this, args);
-      // One program still has the old file open, and another saves the new one.
-      for (const path of others()) write(path, "name: Late\n");
-      write(REVIEW, "name: Mine\n");
-    });
-    const result = await update();
-    vi.restoreAllMocks();
-    const [copy, ...rest] = others();
-    expect(rest).toEqual([]);
-    expect([read(REVIEW), read(copy!)].sort()).toEqual([
-      "name: Late\n",
-      "name: Mine\n",
-    ]);
-    expect(result).toMatchObject({
-      ok: false,
-      diagnostics: [
-        { id: "update.file-changed", message: expect.stringContaining(copy!) },
-      ],
-    });
-  });
-
-  it("adds none without the flag, and says nothing about them", async () => {
-    createRepository();
-    writeProject();
     const result = await init();
-    expect(exists(".github")).toBe(false);
-    expect(result.nextSteps.join()).not.toContain("Design review");
-  });
-
-  it("adds both with the flag, and says what a person has to do", async () => {
-    createRepository();
-    writeProject();
-    write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
-    const result = await init({ githubWorkflows: true });
-    expect(result.created).toEqual(expect.arrayContaining([BUILD, REVIEW]));
-    expect(read(REVIEW)).toContain("pnpm exec design-kit gate --host github");
-    expect(hashes()).toMatchObject({
-      [BUILD]: sha256(read(BUILD)),
-      [REVIEW]: sha256(read(REVIEW)),
-    });
-    const steps = result.nextSteps.join("\n");
-    expect(steps).toContain('require the status "Design review"');
-    expect(steps).toContain('set "authorCanApprove" to true');
-    // It is no protection against a person with write access.
-    for (const text of [steps, read(REVIEW).replace(/\n# ?/g, " ")]) {
-      expect(text).toContain("is a help for reviewers");
-      expect(text).toContain("A person with write access can fake it");
-      expect(text).toContain("a check with the same name");
-      expect(text).toContain("only when you trust everybody with write access");
-      expect(text).toMatch(/Before a merge, look at the first run of/);
-    }
-    expect(steps).toContain("Design-Kit changes no setting on GitHub.");
-    expect(steps).not.toContain("has no lockfile");
-    // A second run has nothing to add.
-    const again = await init({ githubWorkflows: true });
-    expect([...again.created, ...again.updated]).toEqual([]);
-    expect(again.nextSteps.join()).not.toContain("Design review");
-  });
-
-  it.each([
-    [REVIEW, BUILD],
-    [BUILD, REVIEW],
-  ])("keeps %s of the project, and says that both are needed", async (own) => {
-    createRepository();
-    writeProject();
-    write(own, "name: Mine\n");
-    const result = await init({ githubWorkflows: true });
-    expect(read(own)).toBe("name: Mine\n");
-    expect(result.skipped).toContainEqual({ path: own, reason: "modified" });
-    expect(Object.keys(hashes())).not.toContain(own);
-    const steps = result.nextSteps.filter((step) => step.includes(".yml"));
-    expect(steps).toEqual([expect.stringContaining(`${own} was there`)]);
-    expect(steps[0]).toContain("needs both");
-    expect(result.nextSteps.join()).not.toContain("Settings, Rules");
-
-    // With both in place, the steps follow.
-    rmSync(join(app, own));
-    const again = await init({ githubWorkflows: true });
-    expect(again.created).toEqual([own]);
-    expect(again.nextSteps.join()).toContain("Settings, Rules");
-    expect(again.nextSteps.join()).toContain("owns the branch");
-  });
-
-  it.each([
-    [REVIEW, BUILD],
-    [BUILD, REVIEW],
-  ])("says so too when an earlier run wrote %s", async (own, other) => {
-    createRepository();
-    writeProject();
-    await init({ githubWorkflows: true });
-    write(own, "name: Mine\n");
-    rmSync(join(app, other));
-    const result = await init({ githubWorkflows: true });
-    expect(result.created).toEqual([other]);
-    expect(read(own)).toBe("name: Mine\n");
-    const steps = result.nextSteps.filter((step) => step.includes(".yml"));
-    expect(steps).toEqual([expect.stringContaining(`${own} was there`)]);
-    expect(result.nextSteps.join()).not.toContain("Settings, Rules");
-  });
-
-  it("gives the setup when the other file is one of an older version", async () => {
-    createRepository();
-    writeProject();
-    await init({ githubWorkflows: true });
-    const old = "name: Older\n";
-    write(REVIEW, old);
-    writeDesignKitConfig(app, {
-      ...readDesignKitConfig(app),
-      templateHashes: { ...hashes(), [REVIEW]: sha256(old) },
-    });
-    rmSync(join(app, BUILD));
-    const result = await init({ githubWorkflows: true });
-    expect(result.created).toEqual([BUILD]);
-    expect(result.nextSteps.join()).toContain("Settings, Rules");
-  });
-
-  it("never replaces a file that appears during the run", async () => {
-    createRepository();
-    writeProject();
-    const reading = saveAfterRead(REVIEW, "name: Mine\n");
-    const result = await init({ githubWorkflows: true });
-    reading.mockRestore();
-    expect(read(REVIEW)).toBe("name: Mine\n");
-    expect(result.skipped).toContainEqual({ path: REVIEW, reason: "modified" });
-    expect(result.created).not.toContain(REVIEW);
-    expect(Object.keys(hashes())).not.toContain(REVIEW);
-  });
-
-  it("asks a person once, and takes No for an answer", async () => {
-    createRepository();
-    writeProject();
-    const confirm = vi.fn(async () => false);
-    const ask = (options: Partial<InitOptions> = {}) =>
-      init({ yes: false, ...options }, { terminal, confirm });
-    await ask();
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(exists(".github")).toBe(false);
-    await ask({ githubWorkflows: false });
-    expect(confirm).toHaveBeenCalledOnce();
-
-    confirm.mockResolvedValueOnce(true);
-    await ask();
-    expect(exists(REVIEW)).toBe(true);
-    // Nor does a deleted file come back.
-    rmSync(join(app, REVIEW));
-    await ask();
-    expect(confirm).toHaveBeenCalledTimes(2);
-    expect(exists(REVIEW)).toBe(false);
-  });
-
-  it("changes nothing when the person cancels the question", async () => {
-    createRepository();
-    writeProject();
-    const before = snapshot();
-    await expect(
-      init({ yes: false }, { terminal, confirm: async () => Symbol("cancel") }),
-    ).rejects.toThrow(PromptCancelledError);
-    expect(snapshot()).toEqual(before);
-  });
-
-  it("needs a Git repository", async () => {
-    writeProject();
-    const before = snapshot();
-    expect(await init({ githubWorkflows: true })).toMatchObject({
-      ok: false,
-      exitCode: 2,
-      diagnostics: [{ id: "init.no-repository" }],
-    });
-    expect(snapshot()).toEqual(before);
-  });
-
-  it("puts them at the root for an app in a folder, and update keeps them current", async () => {
-    const repository = app;
-    createRepository();
-    app = join(repository, "apps", "site");
-    try {
-      writeProject();
-      const result = await init({ githubWorkflows: true });
-      const path = `../../${REVIEW}`;
-      const file = join(repository, REVIEW);
-      expect(result.created).toContain(path);
-      expect(result.nextSteps.join()).toContain("has no lockfile of pnpm");
-      const current = readFileSync(file, "utf8");
-
-      const old = "name: Older\n";
-      writeFileSync(file, old);
-      writeDesignKitConfig(app, {
-        ...readDesignKitConfig(app),
-        templateHashes: { ...hashes(), [path]: sha256(old) },
-      });
-      expect((await update()).updated).toContain(path);
-      expect(readFileSync(file, "utf8")).toBe(current);
-
-      writeFileSync(file, `${current}# Mine\n`);
-      expect((await update()).skipped).toContainEqual({
-        path,
-        reason: "modified",
-      });
-      expect(readFileSync(file, "utf8")).toBe(`${current}# Mine\n`);
-    } finally {
-      app = repository;
-    }
+    vi.restoreAllMocks();
+    expect(read(path)).toBe("// Mine\n");
+    expect(result.skipped).toContainEqual({ path, reason: "modified" });
+    expect(result.created).not.toContain(path);
+    const { templateHashes = {} } = readDesignKitConfig(app);
+    expect(Object.keys(templateHashes)).not.toContain(path);
   });
 });
 
@@ -3611,6 +3333,24 @@ describe("--dry-run", () => {
 });
 
 describe("design-kit init", () => {
+  it("asks for components and skips the workflow prompt in a Git repository", async () => {
+    expect(spawnSync("git", ["init", "--quiet", app]).status).toBe(0);
+    writeProject();
+    prompts.confirm.mockClear();
+    const selectComponents = vi.fn(async () => []);
+    const result = await init(
+      { yes: false, components: undefined },
+      {
+        terminal: { env: {}, stdinIsTTY: true, stdoutIsTTY: true },
+        selectComponents,
+      },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(selectComponents).toHaveBeenCalledOnce();
+    expect(prompts.confirm).not.toHaveBeenCalled();
+    expect(exists(".github")).toBe(false);
+  });
+
   const runInitCli = async (...args: string[]) => {
     const out: string[] = [];
     vi.spyOn(process.stdout, "write").mockImplementation((text) => {

@@ -4,6 +4,8 @@ import {
   createGitHubGatekeeper,
   listGitHubBelow,
 } from "../../src/host/github";
+import { listGitHubOpenPulls } from "../../src/host/github-pulls";
+import { HostError } from "../../src/host/types";
 import {
   type FakeAnswer,
   type FakeRequest,
@@ -51,6 +53,38 @@ const pageOf = (nodes: unknown[], next: string | null = null) => ({
   },
 });
 const [node] = github.graphComments.data.repository.pullRequest.comments.nodes;
+
+describe("listGitHubOpenPulls", () => {
+  const pull = (number: unknown, more = {}) => ({
+    ...{ number, state: "open", head: { sha: HEAD, ref: "$(id)" } },
+    ...more,
+  });
+  const list = async (answer: FakeAnswer) => {
+    const { fetch, requests } = fakeFetch(() => answer);
+    const pulls = await listGitHubOpenPulls({ ...place, fetch, token: TOKEN });
+    return { pulls, paths: requests.map(({ path }) => path) };
+  };
+
+  it("takes the number and the commit of each open pull request", async () => {
+    expect(await list({ body: [pull(12), pull(13)] })).toEqual({
+      pulls: [
+        { number: 12, head: HEAD },
+        { number: 13, head: HEAD },
+      ],
+      paths: [`${root}/pulls?state=open&per_page=100&page=1`],
+    });
+  });
+
+  it.each<[string, FakeAnswer]>([
+    ["an error", { status: 500, body: {} }],
+    ["no list", { body: {} }],
+    ["a closed one", { body: [pull(12, { state: "closed" })] }],
+    ["no commit", { body: [pull(12, { head: { sha: "main" } })] }],
+    ["a wrong number", { body: [pull("../13")] }],
+  ])("rejects %s", async (_, answer) => {
+    await expect(list(answer)).rejects.toThrow(HostError);
+  });
+});
 
 describe("getChange", () => {
   const answer: Answer = ({ path }) => ({

@@ -328,6 +328,15 @@ describe("validateDesignKitConfig", () => {
   // drifting apart.
   const matchesSchema = new Ajv().compile(schema);
 
+  it.each(["authorCanApprove", "packageSources"] satisfies Array<
+    "authorCanApprove" | "packageSources"
+  >)("says in the schema that %s does nothing yet", (key) => {
+    const { description } = schema.properties.review.properties[key];
+    expect(description).toBe(
+      "For the review of pull requests, which 0.6.0 does not have yet. It changes nothing in the studio.",
+    );
+  });
+
   it.each(valid)("accepts %s", (_name, config) => {
     expect(validateDesignKitConfig(config)).toEqual({ ok: true, config });
     expect(matchesSchema(config)).toBe(true);

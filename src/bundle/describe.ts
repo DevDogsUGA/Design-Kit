@@ -63,7 +63,7 @@ export async function describeBundle({
   if (!size) throw new Error("Storybook wrote something that is not a file.");
   if (!hasScript(storybook))
     problems.push(
-      `The review page cannot use Inspect or measure a story, because the Storybook of this app does not load the addon of Design-Kit. Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
+      `A page that shows the previews cannot use Inspect or measure a story, because the Storybook of this app does not load the addon of Design-Kit. Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
     );
   const place = findRepository(appDir)?.place ?? "";
   const items = await describeItems({
@@ -251,8 +251,7 @@ function listFiles(index: unknown, { paths }: DesignKitConfig): ReviewItem[] {
 
 /**
  * The prop types that Storybook writes into its build, by component id. They
- * come from an internal service, which a Storybook release may change. Without
- * them a review page can edit only the props that a story sets.
+ * come from an internal service, which a Storybook release may change.
  */
 function readProps(
   storybook: string,

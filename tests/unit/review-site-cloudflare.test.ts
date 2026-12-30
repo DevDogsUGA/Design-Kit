@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { walk } from "../../src/publish/files";
+import { walk } from "../../src/bundle/files";
 import { findRemoteBindings } from "../../src/review/site-cloudflare";
 
 /** Windows needs a right for links. */

@@ -49,8 +49,8 @@ export interface ReviewBundle {
   storybook: { files: number; bytes: number };
   /**
    * SHA-256 of what the command wrote. Its next run compares them, so that it
-   * replaces no file that someone changed. An open review page compares them to
-   * notice another build. They prove nothing to anyone else.
+   * replaces no file that someone changed. They do not establish who wrote the
+   * bundle.
    */
   digests: {
     /** Of this file, with an empty text in the place of this digest. */
@@ -121,12 +121,6 @@ export type BundleReading =
   /** A later Design-Kit wrote it. */
   | { kind: "newer"; version: number; error: string }
   | { kind: "invalid"; error: string };
-
-/**
- * More bytes than this are always more than `characters` in UTF-8, so nobody has
- * to read the file to refuse it.
- */
-export const longestInBytes = (characters: number): number => characters * 3;
 
 export function readBundle(text: string): BundleReading {
   if (text.length > BUNDLE_LIMITS.characters)

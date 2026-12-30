@@ -29,7 +29,7 @@ export const IMAGES_FOLDER = "images";
 
 export const IMAGES_VERSION = 1;
 
-/** The publish job leaves out every image that breaks one of these. */
+/** Limits for the image files and manifest of a bundle. */
 export const IMAGE_LIMITS = {
   /** A new variation has one image, and counts as a pair too. */
   pairs: 20,
@@ -90,7 +90,7 @@ export const imageName = (
 ): string => `${index + 1}-${side}-${hash.slice(0, 16)}.png`;
 const IMAGE_NAME = /^[1-9]\d?-(before|after)(-[\da-f]{16})?\.png$/;
 
-export const namesOf = (image: BundleImage): string[] => {
+const namesOf = (image: BundleImage): string[] => {
   switch (image.state) {
     case "changed":
     case "same":
@@ -223,40 +223,4 @@ export function sizeOfPng(
   const view = viewOf(file);
   const [width, height] = [view.getUint32(16), view.getUint32(20)];
   return width > 0 && height > 0 ? { width, height } : null;
-}
-
-/**
- * True when the parts of a PNG file follow each other up to its last byte. Each
- * part has its length, a name of 4 letters, its content and 4 bytes of checksum.
- */
-function isWholePng(file: Uint8Array): boolean {
-  const view = viewOf(file);
-  let start = PNG_START.length;
-  let hasPicture = false;
-  while (start + 12 <= file.length) {
-    const length = view.getUint32(start);
-    const name = String.fromCharCode(...file.subarray(start + 4, start + 8));
-    start += 12 + length;
-    if (name === "IDAT") hasPicture = true;
-    if (name === "IEND")
-      return hasPicture && length === 0 && start === file.length;
-  }
-  return false;
-}
-
-/** Whether a file with so many bytes is too large to read, or null. */
-export const refusalOfImageBytes = (bytes: number): string | null =>
-  bytes > IMAGE_LIMITS.bytes
-    ? `it has more than ${IMAGE_LIMITS.bytes / 1_000_000} MB`
-    : null;
-
-/** Why nobody may publish the image, as a part of a sentence, or null. */
-export function refusalOfImage(file: Uint8Array): string | null {
-  const tooLarge = refusalOfImageBytes(file.length);
-  if (tooLarge !== null) return tooLarge;
-  const size = sizeOfPng(file);
-  if (!size) return "it is no PNG image";
-  if (size.width > IMAGE_LIMITS.width || size.height > IMAGE_LIMITS.height)
-    return `it has more than ${IMAGE_LIMITS.width.toLocaleString("en")} by ${IMAGE_LIMITS.height.toLocaleString("en")} pixels`;
-  return isWholePng(file) ? null : "it is no complete PNG image";
 }
