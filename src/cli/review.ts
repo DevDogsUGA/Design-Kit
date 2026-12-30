@@ -15,6 +15,7 @@ import {
   createRestartGuard,
   findStorybook,
   restartReasonIn,
+  restartStateOf,
   type RunningStorybook,
   startStorybook,
   StorybookError,
@@ -173,6 +174,7 @@ export async function runReview(
       stopping.signal.addEventListener("abort", () => resolve(null));
     });
     const restarts = createRestartGuard();
+    restarts.started();
     for (;;) {
       const output = await Promise.race([storybook.exited, stopped]);
       // Ctrl+C can reach Storybook first.
@@ -190,7 +192,10 @@ export async function runReview(
           ),
         );
       const reason = restartReasonIn(output);
-      const loopError = restarts.record(reason);
+      const loopError = restarts.record(
+        reason,
+        restartStateOf(options.cwd, reason),
+      );
       if (loopError !== null)
         return refuse(
           result,
@@ -214,6 +219,7 @@ export async function runReview(
       }
       storybook = next;
       server.setStorybook(storybook.origin);
+      restarts.started();
       console.error("Storybook runs again.");
     }
   } catch (error) {

@@ -1,6 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { EDITS_PATH } from "./frame-messages";
 import {
   REVIEW_ORIGIN_VARIABLE,
@@ -28,10 +29,16 @@ export class StorybookError extends Error {
 
 export type RunningStorybook = ChildServer;
 
-/** Stop after this many consecutive restarts for the same reason in the window. */
+/** Stop after this many restarts in a row for the same reason and the same file. */
 export const RESTART_LOOP_LIMIT = 4;
+/** Stop after this many restarts in a row for a few reasons that come again. */
 const RESTART_LIMIT = 30;
-export const RESTART_LOOP_WINDOW_MS = 120_000;
+export const RESTART_LOOP_WINDOW_MS = 300_000;
+/**
+ * A loop needs no person, so it restarts Storybook soon after each start. The
+ * longest wait of the addon is 12 seconds after the first preview.
+ */
+const SOON_MS = 30_000;
 
 /** Reads the last restart reason printed by the Storybook addon. */
 export function restartReasonIn(output: string): string {
@@ -40,8 +47,29 @@ export function restartReasonIn(output: string): string {
 }
 
 /**
- * Stops a restart loop when Storybook restarts repeatedly for the same reason
- * within a short window. A longer streak with any reason also stops the loop.
+ * The content of the file that a restart reason names. It is another one after
+ * an edit, and the same one in a loop.
+ */
+export function restartStateOf(appDir: string, reason: string): string {
+  const file =
+    /^(?:The watcher did not see |The builder keeps the old )(.+)\.$/.exec(
+      reason,
+    )?.[1] ??
+    /^(.+?) (?:changed|is gone|can take over an import)\.$/.exec(reason)?.[1];
+  if (file === undefined) return "";
+  try {
+    return createHash("sha256")
+      .update(readFileSync(resolve(appDir, file)))
+      .digest("hex");
+  } catch {
+    return "missing";
+  }
+}
+
+/**
+ * Stops a restart loop. It counts only the restarts that come soon after the
+ * start of the run before. So a person or an agent who edits files for hours
+ * does not end the review.
  */
 export function createRestartGuard({
   maxRepeats = RESTART_LOOP_LIMIT,
@@ -51,28 +79,43 @@ export function createRestartGuard({
   maxRepeats?: number;
   windowMs?: number;
   now?: () => number;
-} = {}): { record: (reason: string) => string | null } {
-  let lastReason: string | null = null;
-  let times: number[] = [];
-  let lastStartedAt = -Infinity;
-  let consecutive = 0;
+} = {}): {
+  /** Storybook runs. */
+  started: () => void;
+  /** Storybook ended to start again. Returns why it must not. */
+  record: (reason: string, state?: string) => string | null;
+} {
+  /** The last start, or the last restart before anyone called `started`. */
+  let since = -Infinity;
+  let last: { reason: string; state: string; times: number[] } | null = null;
+  let count = 0;
+  let reasons = new Set<string>();
   return {
-    record(reason) {
+    started() {
+      since = now();
+    },
+    record(reason, state = "") {
       const at = now();
-      consecutive = at - lastStartedAt <= windowMs ? consecutive + 1 : 1;
-      lastStartedAt = at;
-      if (consecutive >= RESTART_LIMIT)
-        return `Storybook restarted ${RESTART_LIMIT} times without a ${Math.round(windowMs / 1000)}-second break. Last reason: ${reason || "unknown"}.`;
-      if (reason !== lastReason) {
-        lastReason = reason;
-        times = [at];
+      if (at - since >= SOON_MS) {
+        last = null;
+        count = 0;
+        reasons = new Set();
+      }
+      since = at;
+      count += 1;
+      reasons.add(reason);
+      const shown = reason.replace(/\.$/, "") || "unknown";
+      // Many different files are the work of somebody.
+      if (count >= RESTART_LIMIT && reasons.size * 4 <= count)
+        return `Storybook restarted ${count} times in a row, each time soon after its start. Last reason: ${shown}.`;
+      if (last?.reason !== reason || last.state !== state) {
+        last = { reason, state, times: [at] };
         return null;
       }
-      times = times.filter((one) => at - one <= windowMs);
-      times.push(at);
-      if (times.length < maxRepeats) return null;
-      const suffix = reason ? `: ${reason}` : ".";
-      return `Storybook restarted ${maxRepeats} times in a row within ${Math.round(windowMs / 1000)} seconds for the same reason${suffix}`;
+      last.times = last.times.filter((one) => at - one <= windowMs);
+      last.times.push(at);
+      if (last.times.length < maxRepeats) return null;
+      return `Storybook restarted ${maxRepeats} times in a row, each time soon after its start and for the same reason: ${shown}.`;
     },
   };
 }

@@ -1,4 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   createStorybookLink,
@@ -7,6 +10,7 @@ import {
 import {
   createRestartGuard,
   restartReasonIn,
+  restartStateOf,
 } from "../../src/review/storybook";
 
 let server: Server | null = null;
@@ -171,7 +175,58 @@ describe("the restart loop guard", () => {
       expect(guard.record(i % 2 === 0 ? "A" : "B")).toBeNull();
     }
     time += 12_000;
-    expect(guard.record("B")).toContain("30 times");
+    expect(guard.record("B.")).toMatch(/30 times.* Last reason: B\.$/);
+  });
+  it("does not end the review of somebody who edits for an hour", () => {
+    let time = 1000;
+    const guard = createRestartGuard({ now: () => time });
+    const editAfter = (ms: number, reason: string, state: string) => {
+      guard.started();
+      time += ms;
+      return guard.record(reason, state);
+    };
+    // One file again and again, as fast as Storybook starts.
+    for (let i = 0; i < 20; i += 1)
+      expect(editAfter(9000, "package.json changed.", String(i))).toBeNull();
+    // Many files, each one once.
+    for (let i = 0; i < 200; i += 1)
+      expect(
+        editAfter(9000, `src/c${i}.tsx can take over an import.`, "same"),
+      ).toBeNull();
+    // The same state again, but not soon.
+    for (let i = 0; i < 40; i += 1)
+      expect(editAfter(90_000, "package.json changed.", "same")).toBeNull();
+  });
+  it("counts from the start of Storybook, however long the start takes", () => {
+    let time = 1000;
+    const guard = createRestartGuard({ now: () => time });
+    const loop = () => {
+      time += 50_000;
+      guard.started();
+      time += 15_000;
+      return guard.record("src/a.ts is gone.", "missing");
+    };
+    expect([loop(), loop(), loop()]).toEqual([null, null, null]);
+    expect(loop()).toMatch(/for the same reason: src\/a\.ts is gone\.$/);
+  });
+  it("knows from the file whether somebody edited it", () => {
+    const app = mkdtempSync(join(tmpdir(), "design-kit-guard-"));
+    try {
+      const read = () => restartStateOf(app, "package.json changed.");
+      expect(read()).toBe("missing");
+      writeFileSync(join(app, "package.json"), "{}");
+      const first = read();
+      expect(restartStateOf(app, "The watcher did not see package.json.")).toBe(
+        first,
+      );
+      writeFileSync(join(app, "package.json"), "{ }");
+      expect(read()).not.toBe(first);
+      expect(
+        restartStateOf(app, "The package a changed from 1.0.0 to 2.0.0."),
+      ).toBe("");
+    } finally {
+      rmSync(app, { recursive: true });
+    }
   });
   it("resets on alternating reasons or outside the window", () => {
     let time = 1000;
