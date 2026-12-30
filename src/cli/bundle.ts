@@ -27,8 +27,8 @@ import type {
   SharedCliOptions,
 } from "../core/cli-types";
 import { toPosixPath } from "../core/stories";
-import { shownName } from "../publish/errors";
-import { formatSize, PUBLISH_LIMITS, walk } from "../publish/files";
+import { shownName } from "../bundle/shown-name";
+import { formatSize, PUBLISH_LIMITS, walk } from "../bundle/files";
 import { findStorybook } from "../review/storybook";
 import { OWN_ORIGIN } from "../storybook/review-settings";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";

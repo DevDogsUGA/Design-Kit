@@ -26,9 +26,9 @@ import nodePath, { basename, dirname, join, resolve } from "node:path";
 import type { Diagnostic } from "../core/cli-types";
 import { sha256 } from "../core/files";
 import { startOf } from "../core/recovery";
-import { walk } from "../publish/files";
+import { walk } from "./files";
 import { hasCode, isRunning } from "../review/lock";
-import { shownFolder } from "../review/page/shown";
+import { shownFolder } from "./shown-folder";
 import {
   BUNDLE_FILE_NAME,
   readBundle,

@@ -25,7 +25,7 @@ import {
   readGitHubHead,
 } from "../host/github";
 import { HostError } from "../host/types";
-import { createGitHubPulls } from "../publish/pulls";
+import { createGitHubPulls } from "../host/github-pulls";
 import { findRepository } from "../review/repository";
 import { createResult, errorDiagnostic, refuse } from "./add";
 import { type GitHubGateOptions, reportOf } from "./gate";

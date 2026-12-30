@@ -1,7 +1,7 @@
 /** What the publish job asks GitHub. It takes only numbers and commits from it. */
-import { createSend, listPages } from "../host/http";
-import { HostError, invalid } from "../host/types";
-import { commitOf, idOf, listOf, recordOf } from "../host/values";
+import { createSend, listPages } from "./http";
+import { HostError, invalid } from "./types";
+import { commitOf, idOf, listOf, recordOf } from "./values";
 
 export interface OpenPull {
   number: number;

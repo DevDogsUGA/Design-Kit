@@ -122,12 +122,6 @@ import {
   type ThemeInfo,
   toAppPath,
 } from "./doctor";
-import {
-  describeKeptWorkflow,
-  listWorkflowSteps,
-  renderWorkflows,
-} from "./workflows";
-
 export interface InitOptions extends SharedCliOptions {
   /** Starter components. Without it, an interactive run shows a checklist. */
   components?: string[] | "none";
@@ -156,11 +150,6 @@ export interface InitOptions extends SharedCliOptions {
    * `preinstall`, `install`, and `postinstall` for a workspace.
    */
   prepare?: boolean;
-  /**
-   * Adds the two GitHub workflows of the design review. Without it, an
-   * interactive run in a Git repository asks, and any other run adds none.
-   */
-  githubWorkflows?: boolean;
   runAdd?: RunAddFn;
 }
 
@@ -262,20 +251,6 @@ async function initialize(
         "This run cannot show the component checklist. Pass --components <list>, --components none, or --yes for the default set.",
     });
   }
-
-  const workflows = renderWorkflows(appDir, packageManager);
-  if (options.githubWorkflows && workflows.length === 0) {
-    return failedResult(result, 2, {
-      id: "init.no-repository",
-      message: `${appDir} is in no Git repository, so there is no place for GitHub workflows.`,
-    });
-  }
-  const hasWorkflows = await chooseWorkflows(
-    options,
-    deps,
-    workflows,
-    existingConfig,
-  );
 
   let components = readComponentsConfig(appDir);
   // A new design-kit.json gets its folders from these aliases.
@@ -539,22 +514,6 @@ async function initialize(
     files.writeConfig(config);
   }
 
-  if (hasWorkflows) {
-    // A hash of an earlier run does not say what is in the file now.
-    const kept = workflows.filter(
-      (workflow) =>
-        writeTemplate(files, config, workflow, result) === "modified",
-    )[0];
-    files.writeConfig(config);
-    if (workflows.some(({ path }) => result.created.includes(path))) {
-      result.nextSteps.push(
-        ...(kept
-          ? [describeKeptWorkflow(kept.path)]
-          : listWorkflowSteps(appDir, packageManager)),
-      );
-    }
-  }
-
   if (readManifest(appDir).devDependencies?.prettier && !dryRun) {
     const edited = result.updated.filter((path) =>
       /\.([cm]?[jt]s|json)$/.test(path),
@@ -615,39 +574,6 @@ async function chooseComponents(
   if (typeof selected === "symbol") throw new PromptCancelledError();
   return selected;
 }
-
-/** An app that has the workflows, or whose person deleted them, gets no question. */
-async function chooseWorkflows(
-  options: InitOptions,
-  deps: InitDeps,
-  workflows: readonly RenderedTemplate[],
-  config: DesignKitConfig | null,
-): Promise<boolean> {
-  if (options.githubWorkflows !== undefined) return options.githubWorkflows;
-  const isKnown = workflows.some(({ path }) =>
-    Object.hasOwn(config?.templateHashes ?? {}, path),
-  );
-  if (
-    workflows.length === 0 ||
-    isKnown ||
-    options.dryRun ||
-    !isInteractive(options, deps.terminal)
-  )
-    return false;
-  const confirm = deps.confirm ?? promptForWorkflows;
-  const answer = await confirm({
-    message:
-      "Add two GitHub workflows that check the design review of each pull request?",
-    initialValue: false,
-  });
-  if (typeof answer === "symbol") throw new PromptCancelledError();
-  return answer;
-}
-
-const promptForWorkflows: ConfirmFn = async (options) => {
-  const { confirm } = await import("@clack/prompts");
-  return confirm({ ...options, output: promptOutput() });
-};
 
 async function promptForComponents(
   available: readonly string[],

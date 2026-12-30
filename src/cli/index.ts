@@ -34,7 +34,6 @@ import { KIT_VERSION } from "../core/version";
 import { COMMIT_ID } from "../bundle/bundle-file";
 import { plainText } from "../gate/decide";
 import { isPageOrigin } from "../storybook/review-settings";
-import type { PreviewSource, PublishWork, Repository } from "./publish";
 import { BUNDLED_SKILLS, runSkill } from "./skill";
 
 export interface PromoteOptions extends SharedCliOptions {
@@ -61,8 +60,6 @@ const COMMAND_NAMES: readonly CommandName[] = [
   "review",
   "gate",
   "bundle",
-  "review-page",
-  "publish",
   "mcp",
 ];
 
@@ -145,11 +142,6 @@ export function createCli(
     .option("--no-skills", "Do not install the agent skills.")
     .option("--no-prepare", "Do not add the prepare update script.")
     .option(
-      "--github-workflows",
-      "Add the GitHub workflows that check the design review of a pull request.",
-    )
-    .option("--no-github-workflows", "Do not add them, and do not ask.")
-    .option(
       "--disable-telemetry",
       "Turn off Storybook telemetry. design-kit.json keeps the setting.",
     )
@@ -168,7 +160,6 @@ export function createCli(
           install: boolean;
           skills: boolean;
           prepare: boolean;
-          githubWorkflows?: boolean;
           disableTelemetry?: boolean;
         },
       ) => {
@@ -188,7 +179,6 @@ export function createCli(
             install,
             skills,
             prepare,
-            githubWorkflows: flags.githubWorkflows,
             disableTelemetry,
             runAdd: handlers.runAdd,
           });
@@ -365,7 +355,7 @@ export function createCli(
     });
 
   program
-    .command("gate")
+    .command("gate", { hidden: true })
     .description(
       "Say whether the design review of a change passed. With --host local it exits 1 when it did not. With --host github it sets the status of the pull request.",
     )
@@ -425,7 +415,7 @@ export function createCli(
     });
 
   program
-    .command("bundle")
+    .command("bundle", { hidden: true })
     .description(
       "Build the Storybook of a pull request as static files for a review page.",
     )
@@ -490,102 +480,6 @@ export function createCli(
             storyTests,
             images: baseBundle === undefined ? null : { baseBundle },
           });
-        });
-      },
-    );
-
-  program
-    .command("publish")
-    .description(
-      "Put the review page and the bundle of a pull request into a site, or remove them.",
-    )
-    .option("--site <folder>", "Folder of the site. Only this folder changes.")
-    .addOption(
-      new Option(
-        "--host <name>",
-        "Change the published site of a repository, as a trusted job.",
-      )
-        .choices(["github"])
-        .conflicts(["site", "pull", "open"]),
-    )
-    .option(
-      "--repository <owner/name>",
-      "Repository on GitHub, for --host.",
-      parseRepository,
-    )
-    .option("--pull <number>", "Number of the pull request.", parsePull)
-    .option(
-      "--run-head <commit>",
-      "Full id of the commit of the build, from the event. For --host.",
-      parseCommit,
-    )
-    .option("--gate <file>", "gate.json, from design-kit gate --out.")
-    .option("--bundle <folder>", "Folder with the bundle of each app.")
-    .addOption(
-      new Option(
-        "--artifact <file>",
-        "Zip file with the content of that folder, in the place of --bundle.",
-      ).conflicts("bundle"),
-    )
-    .option(
-      "--page <folder>",
-      "Built review page. Default: the one in this package.",
-    )
-    .addOption(
-      new Option(
-        "--sweep",
-        "Remove the folder of each pull request that is not open.",
-      ).conflicts(["gate", "bundle", "artifact", "page", "pull", "runHead"]),
-    )
-    .option(
-      "--open <numbers>",
-      'Open pull requests, separated by commas, or "none". For --sweep with --site.',
-      parsePulls,
-    )
-    .option(
-      "--remove <number>",
-      "Also remove the folder of this open pull request. For --sweep with --host.",
-      parsePull,
-    )
-    .addOption(json())
-    .action(async (flags: SharedFlags & PublishFlags, command: Command) => {
-      const work = readPublishWork(flags);
-      // Commander prints the message, and runCli returns 2 for its errors.
-      if (typeof work === "string") command.error(`error: ${work}`);
-      const shared = readShared(flags);
-      await execute("publish", shared, async () => {
-        const { runPublish } = await import("./publish");
-        return runPublish({ ...shared, work });
-      });
-    });
-
-  program
-    .command("review-page")
-    .description(
-      "Put the static page for the review of a pull request together.",
-    )
-    .requiredOption(
-      "--gate <file>",
-      "The gate.json that the check of the pull request wrote.",
-    )
-    .requiredOption(
-      "--bundle <folder>",
-      "Folder with one bundle for each app, such as <folder>/root.",
-    )
-    .requiredOption(
-      "--out <folder>",
-      "Folder for the page. It must be new, empty, or from an earlier run.",
-    )
-    .addOption(json())
-    .action(
-      async (
-        flags: SharedFlags & { gate: string; bundle: string; out: string },
-      ) => {
-        const { gate, bundle, out } = flags;
-        const shared = readShared(flags);
-        await execute("review-page", shared, async () => {
-          const { runReviewPage } = await import("./review-page");
-          return runReviewPage({ ...shared, gate, bundle, out });
         });
       },
     );
@@ -816,79 +710,13 @@ function parseRepositoryName(value: string): string {
   return `${owner}/${repo}`;
 }
 
-interface PublishFlags {
-  site?: string;
-  host?: "github";
-  repository?: Repository;
-  pull?: number;
-  runHead?: string;
-  gate?: string;
-  bundle?: string;
-  artifact?: string;
-  page?: string;
-  sweep?: boolean;
-  open?: number[];
-  remove?: number;
-}
-
-/** What the flags ask for, or a sentence about what is wrong with them. */
-function readPublishWork(flags: PublishFlags): PublishWork | string {
-  const { site, repository, pull, runHead, gate, page, open } = flags;
-  if (flags.host === undefined && site === undefined)
-    return "pass --site <folder>, or --host github";
-  if (flags.host !== undefined && repository === undefined)
-    return "--host needs --repository <owner/name>";
-  if (flags.host === undefined && (repository || runHead !== undefined))
-    return "--repository and --run-head need --host github";
-  if (flags.remove !== undefined && !(flags.sweep && repository))
-    return "--remove needs --sweep and --host github";
-  if (flags.sweep) {
-    if (repository)
-      return {
-        kind: "sweep-github",
-        repository,
-        remove: flags.remove ?? null,
-      };
-    // A job that got no list must not remove every preview.
-    if (site === undefined || open === undefined)
-      return "--sweep needs --open <numbers>, or --open none when no pull request is open";
-    return { kind: "sweep-folder", site, open };
-  }
-  if (open !== undefined) return "--open needs --sweep";
-  const path = flags.artifact ?? flags.bundle;
-  if (gate === undefined || path === undefined)
-    return "pass --gate <file>, and --bundle <folder> or --artifact <file>";
-  const source: PreviewSource = {
-    gate,
-    bundle: { kind: flags.artifact === undefined ? "folder" : "archive", path },
-    page,
-  };
-  if (repository)
-    return runHead === undefined
-      ? "--host needs --run-head <commit>"
-      : { kind: "github", repository, runHead, ...source };
-  return site === undefined || pull === undefined
-    ? "--site needs --pull <number>"
-    : { kind: "folder", site, pull, ...source };
-}
-
 function parsePull(value: string): number {
   if (!/^[1-9]\d{0,9}$/.test(value))
     throw new InvalidArgumentError("Pass the number of a pull request.");
   return Number(value);
 }
 
-function parsePulls(value: string): number[] {
-  if (value.trim() === "none") return [];
-  const numbers = value.split(/[\s,]+/).filter(Boolean);
-  if (numbers.length === 0)
-    throw new InvalidArgumentError(
-      'The list is empty, so nothing is removed. Pass "none" when no pull request is open.',
-    );
-  return numbers.map(parsePull);
-}
-
-function parseRepository(value: string): Repository {
+function parseRepository(value: string): { owner: string; repo: string } {
   const [owner = "", repo = "", ...rest] = value.split("/");
   const isName = (name: string) =>
     /^[\w.-]+$/.test(name) && !/^\.+$/.test(name);

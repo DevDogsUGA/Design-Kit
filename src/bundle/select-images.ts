@@ -1,6 +1,6 @@
 /** Decides which variations of two bundles get images, and in which order. */
 import type { ColorScheme } from "../theme/types";
-import { countPaths, fewest } from "../review/page/shared-files";
+import { countPaths, fewest } from "./shared-files";
 import type { BundleItem, ReviewBundle } from "./bundle-file";
 import { IMAGE_LIMITS } from "./images-file";
 

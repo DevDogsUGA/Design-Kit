@@ -1,7 +1,7 @@
 /** Which files a site can have, and how many. */
 import { type Dirent, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { isRepositoryPath } from "../bundle/bundle-file";
+import { isRepositoryPath } from "./bundle-file";
 
 export interface PublishLimits {
   /** Of one bundle, with every app in it. */
