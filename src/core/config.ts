@@ -37,7 +37,7 @@ export interface DesignKitConfig {
   colorSchemes?: ColorScheme[];
   paths: DesignKitPaths;
   storyCoverage?: { exclude?: string[] };
-  /** Settings of `design-kit review`. */
+  /** Settings of `design-kit review`, and two for the review of pull requests. */
   review?: {
     /** Sizes of the preview frames. A missing device keeps its default size. */
     breakpoints?: Partial<Record<Device, DeviceSize>>;
@@ -47,8 +47,8 @@ export interface DesignKitConfig {
      */
     pages?: Record<string, string>;
     /**
-     * True counts the approvals that authors of pull requests give their own
-     * changes. The gate reads it from the default branch only.
+     * For the review of pull requests, which 0.6.0 does not have yet. It changes
+     * nothing in the studio.
      */
     authorCanApprove?: boolean;
     /**
@@ -57,10 +57,10 @@ export interface DesignKitConfig {
      */
     remoteBindings?: boolean;
     /**
-     * For the check of a pull request: where the files come from that a build
-     * writes and that Git does not have. The first key is the name of a package
-     * of the repository, and every path starts at its folder. A `*` stands for
-     * the same text on both sides. The gate reads it from the default branch.
+     * For the review of pull requests, which 0.6.0 does not have yet. It changes
+     * nothing in the studio. It names the sources of files that a build writes.
+     * The first key is the name of a package of the repository, and every path
+     * starts at its folder. A `*` stands for the same text on both sides.
      */
     packageSources?: Record<string, Record<string, string | string[]>>;
   };

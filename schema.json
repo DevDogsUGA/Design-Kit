@@ -103,7 +103,7 @@
           "additionalProperties": { "$ref": "#/definitions/sitePage" }
         },
         "authorCanApprove": {
-          "description": "True counts the approvals that authors of pull requests give their own changes. `design-kit gate` reads it from the default branch only, so a pull request cannot turn it on for itself. Default: false.",
+          "description": "For the review of pull requests, which 0.6.0 does not have yet. It changes nothing in the studio.",
           "type": "boolean"
         },
         "remoteBindings": {
@@ -111,7 +111,7 @@
           "type": "boolean"
         },
         "packageSources": {
-          "description": "For the check of a pull request: where the files come from that a build writes and that Git does not have. The first key is the name of a package of the repository, and every path starts at its folder. A `*` stands for the same text on both sides, as in `\"dist/*.js\": \"src/*\"`. A source can be a file, a folder or a list of both. Without an entry, every file of the package counts. `design-kit gate` reads it from the default branch only.",
+          "description": "For the review of pull requests, which 0.6.0 does not have yet. It changes nothing in the studio.",
           "type": "object",
           "propertyNames": { "pattern": "^(@[\\w.-]+/)?[\\w.-]+$" },
           "additionalProperties": {
