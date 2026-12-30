@@ -5,7 +5,7 @@
  *    step fails, no old success stays after a withdrawn approval.
  * 2. It reads the merge base, the comments and the roles, and then the files. The
  *    comments of the pull requests below this one in a stack belong to that.
- * 3. It decides, and saves the result for the review page.
+ * 3. It decides and saves the result when the caller requests a file.
  * 4. It reads the newest commit and the merge base again. When one of them is
  *    another one now, it starts again from step 1.
  * 5. It asks for the other open pull requests with this commit. They would share
@@ -19,7 +19,7 @@
  *
  * A recheck leaves an old success alone in step 1, and writes nothing in step 7
  * when that success is still right. A commit takes only 1,000 statuses with one
- * name, and the old one can link to the review page.
+ * name.
  *
  * Each error ends the job. None of them becomes a result. When a success could be
  * on the commit that nobody has proved, the job first tries to set it to pending. That
@@ -42,15 +42,13 @@ import { readRoles } from "./roles";
 
 export const GATE_NAME = "Design review";
 
-// `design-review.yml` has these texts too. Its daily run looks for them, because
-// they stay when a run stops before its end.
 export const RUNNING = "The check runs.";
 export const RUNNING_AGAIN = "The check runs again.";
 export const TOO_MANY_CHANGES =
   "The pull request, its reviews or its merge base changed during each try. Run the check again.";
 
 /** GitHub takes 140 characters, so the text names four pull requests at most. */
-export function describeShared(pulls: readonly number[]): string {
+function describeShared(pulls: readonly number[]): string {
   const all = [...pulls].sort((a, b) => a - b).map(String);
   const named = all.length > 4 ? all.slice(0, 3) : all.slice(0, -1);
   const last = all.length > 4 ? `${all.length - 3} others` : all.at(-1);

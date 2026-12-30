@@ -56,8 +56,6 @@ export interface GitHubGateOptions extends SharedGateOptions {
   repository: string;
   headDir: string;
   baseDir: string;
-  /** Where the status links to. Without it, that is the run. */
-  pageUrl?: string;
   /** Leaves a success alone that is still right. */
   recheck?: boolean;
 }
@@ -263,6 +261,9 @@ async function findUncommitted(root: string): Promise<Diagnostic | null> {
   };
 }
 
+const RECORD_FORMAT =
+  "See src/gate/record.ts in the Design-Kit repository for the format.";
+
 function listNextSteps(cwd: string, { lines, problems }: Decision): string[] {
   const has = (state: Decision["lines"][number]["state"]) =>
     lines.some((line) => line.state === state);
@@ -283,7 +284,7 @@ function listNextSteps(cwd: string, { lines, problems }: Decision): string[] {
       : []),
     ...(has("waiting")
       ? [
-          `Look at each component that waits, for example with "${formatDesignKitCommand(cwd, "review")}". Write the review into a file with the hashes above, and save it with "${add}". "The record of a review" in the README of Design-Kit has the format.`,
+          `Look at each component that waits, for example with "${formatDesignKitCommand(cwd, "review")}". Write the review into a file with the hashes above, and save it with "${add}". ${RECORD_FORMAT}`,
         ]
       : []),
   ];
@@ -312,20 +313,18 @@ async function addRecord(
     ? `\`\`\`json\n${text.trim()}\n\`\`\``
     : text;
   const read = readRecord(body);
-  const format =
-    '"The record of a review" in the README of Design-Kit has the format.';
   switch (read.kind) {
     case "none":
       return refuseFile(
         "gate.no-record",
         'The file has no review. A review is a "json" block with the key "designKitReview".',
-        format,
+        RECORD_FORMAT,
       );
     case "damaged":
       return refuseFile(
         "gate.record-damaged",
         `The review in the file is damaged, so it was not saved. ${read.reason}`,
-        format,
+        RECORD_FORMAT,
       );
     case "unknown-version":
       return refuseFile(

@@ -1,24 +1,15 @@
-/** What the publish job asks GitHub. It takes only numbers and commits from it. */
+/** Lists open pull requests with their numbers and latest commits. */
 import { createSend, listPages } from "./http";
-import { HostError, invalid } from "./types";
+import { invalid } from "./types";
 import { commitOf, idOf, listOf, recordOf } from "./values";
 
-export interface OpenPull {
+interface OpenPull {
   number: number;
   /** The newest commit. */
   head: string;
 }
 
-export interface PullSource {
-  /** Every open pull request. It rejects when it cannot read all of them. */
-  listOpen(): Promise<OpenPull[]>;
-  /** "unknown" when the host has no such pull request. */
-  readState(pull: number): Promise<"open" | "closed" | "unknown">;
-  /** Asks for a new build of GitHub Pages. */
-  requestBuild(): Promise<void>;
-}
-
-export interface GitHubPullsOptions {
+interface GitHubPullsOptions {
   owner: string;
   repo: string;
   token: string;
@@ -26,7 +17,10 @@ export interface GitHubPullsOptions {
   fetch: typeof fetch;
 }
 
-export function createGitHubPulls(options: GitHubPullsOptions): PullSource {
+/** Rejects when it cannot read the entire list. */
+export async function listGitHubOpenPulls(
+  options: GitHubPullsOptions,
+): Promise<OpenPull[]> {
   const send = createSend(
     {
       name: "GitHub",
@@ -39,33 +33,13 @@ export function createGitHubPulls(options: GitHubPullsOptions): PullSource {
     options,
   );
   const path = `/repos/${options.owner}/${options.repo}`;
-  return {
-    // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
-    // The endpoint that lists the pull requests of a commit is documented for
-    // commits in the repository, and the commit of a fork is not in it.
-    listOpen: async () => {
-      const pulls = await listPages(send, `${path}/pulls?state=open`, (value) =>
-        listOf(value, "list of pull requests").map(readOpenPull),
-      );
-      return pulls.map(({ id, head }) => ({ number: Number(id), head }));
-    },
-    readState: async (pull) => {
-      try {
-        const { value } = await send("GET", `${path}/pulls/${pull}`);
-        const { state } = recordOf(value, "pull request");
-        if (state === "open" || state === "closed") return state;
-        throw invalid("The answer has no known state of the pull request.");
-      } catch (error) {
-        if (error instanceof HostError && error.problem.kind === "not-found")
-          return "unknown";
-        throw error;
-      }
-    },
-    // https://docs.github.com/en/rest/pages/pages#request-a-github-pages-build
-    requestBuild: async () => {
-      await send("POST", `${path}/pages/builds`);
-    },
-  };
+  // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests
+  // The endpoint that lists the pull requests of a commit is documented for
+  // commits in the repository, and the commit of a fork is not in it.
+  const pulls = await listPages(send, `${path}/pulls?state=open`, (value) =>
+    listOf(value, "list of pull requests").map(readOpenPull),
+  );
+  return pulls.map(({ id, head }) => ({ number: Number(id), head }));
 }
 
 function readOpenPull(value: unknown): { id: string; head: string } {

@@ -1,11 +1,9 @@
 /**
- * Plays the trusted job of `design-review.yml`. A bare repository stands in for
- * GitHub's, the head comes from a fork, and the folders come from the script in
- * the template. Only the network and the runner are fakes.
+ * Tests the GitHub check with a local bare repository, a fork, and worktrees
+ * for both commits. The GitHub API uses test responses.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,18 +16,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli/index";
 import type { CommandResult } from "../../src/core/cli-types";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import { type GateFile, readGateFile } from "../../src/gate/gate-file";
-import {
-  RUNNING,
-  RUNNING_AGAIN,
-  TOO_MANY_CHANGES,
-} from "../../src/gate/job";
+import { RUNNING, RUNNING_AGAIN, TOO_MANY_CHANGES } from "../../src/gate/job";
 import { formatRecord, type RecordItem } from "../../src/gate/record";
 import { recordOf } from "../../src/host/values";
 import {
@@ -37,23 +30,17 @@ import {
   type FakeRequest,
   fakeFetch,
 } from "../unit/fake-host";
-import { jobsOf, stepsOf } from "../unit/workflow-text";
 
 const CARD = "apps/web/src/ui/card.stories.tsx";
 const BADGE = "apps/web/src/ui/badge.stories.tsx";
 const REPOSITORY = "acme/site";
 const API = `/repos/${REPOSITORY}`;
 const TOKEN = "token-of-the-job";
+const RUN_URL = `https://github.com/${REPOSITORY}/actions/runs/99`;
 const GONE = "These stories are gone or moved out of the check";
 
-const template = readFileSync(
-  fileURLToPath(new URL("../unit/fixtures/design-review.yml", import.meta.url)),
-  "utf8",
-);
-/** The scripts of the template need them, and Windows lacks some. */
-const canPlay =
-  process.platform !== "win32" &&
-  ["bash", "jq"].every((name) => spawnSync(name, ["--version"]).status === 0);
+/** The tests create symbolic links without Windows administrator rights. */
+const canCheckOut = process.platform !== "win32";
 
 let folder: string;
 /** GitHub's copy, the clone of the author, and the checkout of the job. */
@@ -330,82 +317,48 @@ afterEach(() => {
   rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
 });
 
-// ---- The steps of the template
-
-/** The script of a step with its variables, as the runner gives them. */
-function readStep(job: string, name: string) {
-  const step = stepsOf(jobsOf(template)[job] ?? "").find(
-    (entry) => entry.name === name,
-  );
-  if (!step?.run) throw new Error(`The template has no step ${name}.`);
-  const values: Record<string, string> = {
-    "github.token": TOKEN,
-    "matrix.pull": "7",
-  };
-  const env = Object.fromEntries(
-    [...step.text.matchAll(/^ {10}([A-Z_]+): (.+)$/gm)].map(
-      ([, key = "", value = ""]) => [
-        key,
-        value
-          .replace(/\$\{\{ (.+?) \}\}/g, (_, text) => values[text] ?? "")
-          .replace(/^"(.*)"$/, "$1"),
-      ],
-    ),
-  );
-  return { script: step.run, env };
-}
-
-/** Bash as the runner starts it. `programs` are scripts for the PATH. */
-function runStep(
-  job: string,
-  name: string,
-  programs: Record<string, string>,
-  variables: Record<string, string> = {},
-) {
-  const bin = join(folder, "bin");
-  mkdirSync(bin, { recursive: true });
-  // A step waits between two tries, and no test has to.
-  for (const [program, text] of Object.entries({ sleep: "", ...programs })) {
-    writeFileSync(join(bin, program), `#!/usr/bin/env bash\n${text}\n`);
-    chmodSync(join(bin, program), 0o755);
-  }
-  const { script, env } = readStep(job, name);
-  const file = join(folder, "step.sh");
-  writeFileSync(file, script);
-  return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", file], {
-    cwd: trusted,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      ...{ RUNNER_TEMP: temporary, FAKE: folder },
-      ...env,
-      ...variables,
-      PATH: `${bin}${delimiter}${process.env.PATH}`,
-    },
-  });
-}
-
-/** `gh api`, with the answers of the fake as they are now. */
-const GH = `
-case "$2" in
-  repos/${REPOSITORY}/pulls/7) cat "$FAKE/pull.json" ;;
-  repos/${REPOSITORY}/compare/*) jq --raw-output "$4" < "$FAKE/compare.json" ;;
-  *) echo "No answer for $2" >&2; exit 1 ;;
-esac`;
+// ---- Initial worktrees
 
 function fetchFolders() {
-  for (const name of ["head", "base"]) {
+  const gitWithoutRunnerConfig = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: trusted,
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const commits = { head: github.head, base: github.base };
+  for (const name of Object.keys(commits)) {
     rmSync(join(temporary, name), { recursive: true, force: true });
-    git(trusted, "worktree", "prune");
   }
-  writeFileSync(join(folder, "pull.json"), JSON.stringify(github.pull()));
-  writeFileSync(join(folder, "compare.json"), JSON.stringify(github.compare()));
-  const { status, stderr } = runStep(
-    "gate",
-    "Fetch the files of the pull request as data",
-    { gh: GH },
+  gitWithoutRunnerConfig("worktree", "prune");
+  gitWithoutRunnerConfig(
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "--no-recurse-submodules",
+    "--depth=1",
+    "origin",
+    commits.head,
+    commits.base,
   );
-  if (status !== 0) throw new Error(stderr);
+  for (const [name, commit] of Object.entries(commits)) {
+    gitWithoutRunnerConfig(
+      "-c",
+      "core.symlinks=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "worktree",
+      "add",
+      "--quiet",
+      "--detach",
+      join(temporary, name),
+      commit,
+    );
+  }
 }
 
 async function check(...args: string[]): Promise<CommandResult> {
@@ -459,7 +412,7 @@ const statesOf = ({ gate }: CommandResult) =>
     gate?.items.map(({ story, state }) => [story, state]) ?? [],
   );
 
-describe.runIf(canPlay)("design-kit gate --host github", () => {
+describe.runIf(canCheckOut)("design-kit gate --host github", () => {
   it("waits for a review, and passes after one", async () => {
     writeComponent("card", '"bg-card p-2"');
     const head = push();
@@ -473,7 +426,7 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       commit: head,
       context: "Design review",
       state: "pending",
-      target_url: `https://github.com/${REPOSITORY}/actions/runs/99`,
+      target_url: RUN_URL,
     };
     expect(github.statuses).toEqual([
       { ...status, description: RUNNING },
@@ -486,12 +439,11 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
     expect(summary()).toContain("### Components without an approval file");
 
     await approve(ADA);
-    const page = "https://example.github.io/web/pr/7/";
-    const passed = await run("--page-url", page);
+    const passed = await run();
     expect(statesOf(passed)).toEqual({ [CARD]: "approved" });
     // The status was pending already, so the second run did not set that again.
     expect(github.allStatesOf()).toEqual(["pending", "pending", "success"]);
-    expect(github.statuses.at(-1)?.target_url).toBe(page);
+    expect(github.statuses.at(-1)?.target_url).toBe(RUN_URL);
   });
 
   it("passes when no component changed", async () => {
@@ -672,12 +624,11 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
   });
 
   describe("with --recheck, once a day", () => {
-    const PAGE = `https://example.github.io/web/pr/7/`;
     beforeEach(async () => {
       writeComponent("card", '"bg-card p-2"');
       push();
       await approve(ADA);
-      await run("--page-url", PAGE);
+      await run();
       expect(github.allStatesOf()).toEqual(["pending", "success"]);
     });
 
@@ -685,7 +636,7 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
       const result = await run("--recheck");
       expect(result).toMatchObject({ exitCode: 0, gate: { state: "passed" } });
       expect(github.allStatesOf()).toEqual(["pending", "success"]);
-      expect(github.statuses.at(-1)?.target_url).toBe(PAGE);
+      expect(github.statuses.at(-1)?.target_url).toBe(RUN_URL);
     });
 
     it("ends the success of a person who lost write access", async () => {
@@ -1177,7 +1128,7 @@ describe.runIf(canPlay)("design-kit gate --host github", () => {
   });
 });
 
-describe.runIf(canPlay)("a pull request from a stranger", () => {
+describe.runIf(canCheckOut)("a pull request from a stranger", () => {
   /** Every text that the job writes or sends. */
   const outputs = (result: CommandResult, file = "") =>
     [summary(), JSON.stringify([result, github.statuses]), file].join("\n");
@@ -1309,16 +1260,15 @@ describe.runIf(canPlay)("a pull request from a stranger", () => {
     expect(readGate(out).items.length).toBeGreaterThan(4);
   });
 
-  it("changes nothing with its own workflow", async () => {
+  it("keeps files from the pull request out of the trusted checkout", async () => {
     write(
-      ".github/workflows/design-review.yml",
-      "name: Design review\non: pull_request\njobs: {}\n",
+      ".github/workflows/check.yml",
+      "name: Check\non: pull_request\njobs: {}\n",
     );
     writeComponent("card", '"bg-card p-2"');
     push();
     await run();
     expect(github.statesOf()).toEqual(["pending"]);
-    // The step of the job came from the default branch, and so did its folder.
     expect(existsSync(join(trusted, ".github"))).toBe(false);
   });
 
@@ -1403,7 +1353,7 @@ describe.runIf(canPlay)("a pull request from a stranger", () => {
   });
 });
 
-describe.runIf(canPlay)("several apps", () => {
+describe.runIf(canCheckOut)("several apps", () => {
   const ADMIN = "apps/admin/src/ui/card.stories.tsx";
 
   it("have one status, one record and one gate.json", async () => {

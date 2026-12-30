@@ -1,6 +1,6 @@
 /**
- * `gate.json`: what the trusted job tells the review page. The job writes it and
- * the page reads it. This file runs in a browser too.
+ * The result of a pull request check in `gate.json`. The parser can run in a
+ * browser.
  *
  * Paths, names, reasons and diffs come from the pull request, so a stranger can
  * put any character into them. Show every text as text, never as HTML, and encode

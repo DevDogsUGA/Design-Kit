@@ -83,8 +83,7 @@ export function createCli(
     .description("Draft, review, and promote shadcn/ui components.")
     .version(KIT_VERSION)
     // Subcommands inherit this. Without it, Commander ends the process itself.
-    .exitOverride()
-    .action(() => program.help());
+    .exitOverride();
 
   const cwd = () =>
     new Option(
@@ -373,7 +372,7 @@ export function createCli(
       "Check only this app, from the root of the repository. Repeat it for more.",
       collectFolder,
     )
-    .option("--out <file>", "Write gate.json for the review page.")
+    .option("--out <file>", "Write the result and changed items to gate.json.")
     .option(
       "--pull <number>",
       "GitHub: the number of the pull request.",
@@ -383,11 +382,6 @@ export function createCli(
     .option("--head-dir <dir>", "GitHub: a checkout of the pull request.")
     .option("--base-dir <dir>", "GitHub: a checkout of the merge base.")
     .option(
-      "--page-url <url>",
-      "GitHub: the address of the review page, for the link of the status.",
-      parsePageUrl,
-    )
-    .option(
       "--recheck",
       "GitHub: leave a success alone when it is still right.",
     )
@@ -396,7 +390,7 @@ export function createCli(
     .action(async (flags: SharedFlags & GateFlags, command: Command) => {
       const shared = readShared(flags);
       const { host, add, out, app: apps = [] } = flags;
-      const { pull, repository, headDir, baseDir, pageUrl, recheck } = flags;
+      const { pull, repository, headDir, baseDir, recheck } = flags;
       const wrong = findWrongGateFlag(flags);
       if (wrong !== null) command.error(`error: ${wrong}`);
       await execute("gate", shared, async () => {
@@ -409,16 +403,14 @@ export function createCli(
         const { runGitHubGate } = await import("./gate-github");
         return runGitHubGate({
           ...{ ...shared, host, apps, out, pull },
-          ...{ repository, headDir, baseDir, pageUrl, recheck },
+          ...{ repository, headDir, baseDir, recheck },
         });
       });
     });
 
   program
     .command("bundle", { hidden: true })
-    .description(
-      "Build the Storybook of a pull request as static files for a review page.",
-    )
+    .description("Build the Storybook of a pull request as static files.")
     .requiredOption(
       "--out <folder>",
       "Folder for the files. It must be new, empty, or from an earlier run.",
@@ -435,7 +427,7 @@ export function createCli(
     )
     .option(
       "--page-origin <origin>",
-      "Origin of the review page, such as https://example.com. Default: the origin of the files themselves.",
+      "Origin allowed to embed and inspect previews. Default: the origin of the files themselves.",
       parseOrigin,
     )
     .option(
@@ -514,7 +506,12 @@ export function createCli(
       },
     );
 
-  return program;
+  // Apply this only to the root. Subcommands still reject extra arguments.
+  return program.allowExcessArguments().action(() => {
+    const [name] = program.args;
+    if (name !== undefined) program.error(`error: unknown command '${name}'`);
+    program.help();
+  });
 }
 
 /**
@@ -655,7 +652,6 @@ interface GateFlags {
   repository?: string;
   headDir?: string;
   baseDir?: string;
-  pageUrl?: string;
   recheck?: boolean;
 }
 
@@ -676,7 +672,6 @@ function findWrongGateFlag(flags: GateFlags): string | null {
   }
   const extra = Object.entries({
     ...required,
-    "--page-url": flags.pageUrl,
     "--recheck": flags.recheck,
   }).find(([, value]) => value !== undefined);
   return extra ? `${extra[0]} works only with --host github.` : null;
@@ -695,14 +690,6 @@ function collectFolder(value: string, before: string[] = []): string[] {
       'Pass a folder from the root of the repository, such as "apps/web", or ".".',
     );
   return before.includes(folder) ? before : [...before, folder];
-}
-
-function parsePageUrl(value: string): string {
-  if (!URL.canParse(value) || new URL(value).protocol !== "https:")
-    throw new InvalidArgumentError(
-      "Pass an address that starts with https://.",
-    );
-  return new URL(value).href;
 }
 
 function parseRepositoryName(value: string): string {

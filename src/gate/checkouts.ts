@@ -81,9 +81,8 @@ export async function withCheckouts<T>(
 }
 
 /**
- * Gets two commits from GitHub, as the step of `design-review.yml` does. Git asks
- * for the login only when it needs one, and reads it from GITHUB_TOKEN. So the
- * token is in no argument and in no file.
+ * Gets two commits from GitHub. The credential helper reads GITHUB_TOKEN only
+ * if Git asks for credentials. It keeps the token out of arguments and files.
  */
 export async function fetchCommits(
   repository: string,
