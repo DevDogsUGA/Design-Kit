@@ -3645,6 +3645,56 @@ describe("the library of the components", () => {
     };
   };
 
+  // The list and the text are those of 0.6.0.
+  it("gives an app with Radix the same files as before", async () => {
+    writeAppWith({ "src/dialog.tsx": RADIX }, STYLED);
+    const before = Object.keys(snapshot());
+    await init();
+    expect(
+      Object.keys(snapshot()).filter((path) => !before.includes(path)),
+    ).toEqual([
+      ".agents/skills/design-prototype/SKILL.md",
+      ".agents/skills/design-system/SKILL.md",
+      ".claude/skills/design-prototype/SKILL.md",
+      ".claude/skills/design-system/SKILL.md",
+      ".storybook/main.ts",
+      ".storybook/manager.ts",
+      ".storybook/preview.ts",
+      "AGENTS.md",
+      "components.json",
+      "design-kit.json",
+      "src/components/ui-draft/.gitkeep",
+      "src/components/ui/.gitkeep",
+      "src/design/Foundations.mdx",
+      "src/design/contrast.ts",
+      "src/design/design-kit.test.ts",
+    ]);
+    expect(JSON.parse(read("components.json"))).toEqual({
+      $schema: "https://ui.shadcn.com/schema.json",
+      style: "radix-nova",
+      rsc: false,
+      tsx: true,
+      tailwind: {
+        config: "",
+        css: "src/styles/app.css",
+        baseColor: "neutral",
+        cssVariables: true,
+      },
+      iconLibrary: "lucide",
+      aliases: {
+        components: "~/components",
+        ui: "~/components/ui",
+        lib: "~/lib",
+        utils: "~/lib/utils",
+        hooks: "~/hooks",
+      },
+    });
+
+    const written = read("components.json");
+    await init();
+    expect(read("components.json")).toBe(written);
+  });
+
   it.each<[string, Record<string, string>, ShadcnBase, string]>([
     ["no components", {}, "base", "Base UI"],
     ["Radix", { "src/dialog.tsx": RADIX }, "radix", "Radix"],
