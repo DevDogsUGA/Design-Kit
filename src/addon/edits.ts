@@ -181,6 +181,10 @@ export function createEdits({
     files,
     ask,
     waitMs,
+    canBeOlder(file) {
+      const earliest = files.earliestAskedAt();
+      return earliest > 0 && (stat(file)?.ctimeMs ?? 0) >= earliest - CLOCK_MS;
+    },
     isRestarting: () => isRestarting,
     onRestart: restartFor,
   });
@@ -221,7 +225,10 @@ export function createEdits({
     snapshotPackages(file);
   }
 
-  files.onNote(snapshotNear);
+  files.onNote((file, address) => {
+    snapshotNear(file);
+    settler.learn(address);
+  });
 
   const takesOver = (file: string, others: readonly string[]) =>
     others.some((other) =>
@@ -404,6 +411,8 @@ export function createEdits({
     const start = Date.now();
     const startLook = looks;
     const waiting = new Map<string, string>();
+    /** Those of them that have other bytes than the builder last gave. */
+    const edited = new Set<string>();
     const earliest = files.earliestAskedAt();
     for (const file of files.all()) {
       const key = pathKey(file);
@@ -412,7 +421,10 @@ export function createEdits({
       const baseline =
         last === undefined ? files.firstStampOf(file) : last.stamp;
       if (stamp !== baseline) {
-        if (settler.hasChangedBytes(file)) waiting.set(key, file);
+        if (settler.hasChangedBytes(file)) {
+          waiting.set(key, file);
+          edited.add(key);
+        }
         continue;
       }
       if (!last?.wasLoaded && !verified.has(key)) {
@@ -449,7 +461,9 @@ export function createEdits({
           waiting.set(pathKey(path), path);
     const isDone = (key: string, file: string) =>
       (known.get(key)?.look ?? 0) > startLook ||
-      (stampOf(file) === undefined && !files.has(file));
+      (stampOf(file) === undefined && !files.has(file)) ||
+      // The watcher can report two writes in a row once, before the last one.
+      (edited.has(key) && !settler.hasChangedBytes(file));
     while (!isRestarting) {
       for (const [key, file] of waiting)
         if (isDone(key, file)) waiting.delete(key);

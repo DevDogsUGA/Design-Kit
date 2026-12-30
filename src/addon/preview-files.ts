@@ -148,6 +148,8 @@ export interface PreviewFiles {
    * imports has the address of that one. Empty when no preview has the file.
    */
   addressesOf: (file: string) => string[];
+  /** The file at an address, and the files that it imports when it is a sheet. */
+  sourcesOf: (address: string) => string[];
   has: (file: string) => boolean;
   /** Tracked file paths matching `file` (including via a symlink realpath). */
   match: (file: string) => string[];
@@ -288,22 +290,32 @@ export function createPreviewFiles(
     return own;
   }
 
+  /** Every file that a sheet leads to, without the sheet. */
+  function closureOf(sheet: string): string[] {
+    const found: string[] = [];
+    const seen = new Set([pathKey(sheet)]);
+    const open = [sheet];
+    for (let one = open.pop(); one !== undefined; one = open.pop())
+      for (const file of importsOf(one)) {
+        const key = pathKey(file);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        found.push(file);
+        if (isSheet(file)) open.push(file);
+      }
+    return found;
+  }
+
   /** Each imported file key, with the sheet keys that the previews load. */
   function imported(): Map<string, Set<string>> {
     const found = new Map<string, Set<string>>();
     for (const sheetKey of addresses.keys()) {
       const sheet = display.get(sheetKey);
       if (sheet === undefined || !isSheet(sheet)) continue;
-      const open = [sheet];
-      const seen = new Set([sheetKey]);
-      for (let one = open.pop(); one !== undefined; one = open.pop())
-        for (const file of importsOf(one)) {
-          const depKey = pathKey(file);
-          if (seen.has(depKey)) continue;
-          seen.add(depKey);
-          found.set(depKey, (found.get(depKey) ?? new Set()).add(sheetKey));
-          if (isSheet(file)) open.push(file);
-        }
+      for (const file of closureOf(sheet)) {
+        const depKey = pathKey(file);
+        found.set(depKey, (found.get(depKey) ?? new Set()).add(sheetKey));
+      }
     }
     return found;
   }
@@ -325,18 +337,8 @@ export function createPreviewFiles(
       const known = addresses.get(key) ?? new Set();
       const isNewAddress = !known.has(clean);
       addresses.set(key, known.add(clean));
-      if (isSheet(file)) {
-        // Record initial stamps of imported stylesheets when the parent loads.
-        const open = [file];
-        const seen = new Set([key]);
-        for (let one = open.pop(); one !== undefined; one = open.pop())
-          for (const dep of importsOf(one)) {
-            const depKey = pathKey(dep);
-            if (seen.has(depKey)) continue;
-            seen.add(depKey);
-            if (isSheet(dep)) open.push(dep);
-          }
-      }
+      // Record initial stamps of imported stylesheets when the parent loads.
+      if (isSheet(file)) closureOf(file);
       if (isNewAddress) for (const listen of noteListeners) listen(file, clean);
     },
     addressesOf(file) {
@@ -348,6 +350,11 @@ export function createPreviewFiles(
           for (const url of addresses.get(sheetKey) ?? []) urls.add(url);
       }
       return [...urls];
+    },
+    sourcesOf(address) {
+      const file = parseDevAddress(root, address);
+      if (file === null) return [];
+      return isSheet(file) ? [file, ...closureOf(file)] : [file];
     },
     has(file) {
       const deps = imported();
