@@ -23,11 +23,7 @@ import {
   sha256,
 } from "../../src/cli/doctor";
 import { runCli } from "../../src/cli/index";
-import {
-  type InitDeps,
-  type InitOptions,
-  runInit,
-} from "../../src/cli/init";
+import { type InitDeps, type InitOptions, runInit } from "../../src/cli/init";
 import { runSkill } from "../../src/cli/skill";
 import { runUpdate } from "../../src/cli/update";
 import type { AddOptions, CommandResult } from "../../src/core/cli-types";
@@ -46,7 +42,10 @@ import {
   YARN_BERRY_LOCKFILE,
 } from "../unit/package-managers";
 
-const prompts = vi.hoisted(() => ({ multiselect: vi.fn() }));
+const prompts = vi.hoisted(() => ({
+  confirm: vi.fn(async () => false),
+  multiselect: vi.fn(),
+}));
 vi.mock("@clack/prompts", () => prompts);
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -3307,6 +3306,24 @@ describe("--dry-run", () => {
 });
 
 describe("design-kit init", () => {
+  it("asks for components and skips the workflow prompt in a Git repository", async () => {
+    expect(spawnSync("git", ["init", "--quiet", app]).status).toBe(0);
+    writeProject();
+    prompts.confirm.mockClear();
+    const selectComponents = vi.fn(async () => []);
+    const result = await init(
+      { yes: false, components: undefined },
+      {
+        terminal: { env: {}, stdinIsTTY: true, stdoutIsTTY: true },
+        selectComponents,
+      },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(selectComponents).toHaveBeenCalledOnce();
+    expect(prompts.confirm).not.toHaveBeenCalled();
+    expect(exists(".github")).toBe(false);
+  });
+
   const runInitCli = async (...args: string[]) => {
     const out: string[] = [];
     vi.spyOn(process.stdout, "write").mockImplementation((text) => {

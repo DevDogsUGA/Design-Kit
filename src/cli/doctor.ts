@@ -353,7 +353,7 @@ function checkStorybookFiles(
     diagnostics.push({
       id: "storybook.addon",
       severity: "warning",
-      message: `The previews of design-kit review and design-kit bundle do not work. Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
+      message: `The previews of design-kit review do not work. Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
       file: main ?? ".storybook/main.ts",
     });
   }
@@ -1998,10 +1998,7 @@ export interface RenderedTemplate {
  */
 export function renderManagedTemplates(
   appDir: string,
-  config: Pick<
-    DesignKitConfig,
-    "paths" | "colorSchemes" | "disableTelemetry" | "templateHashes"
-  >,
+  config: Pick<DesignKitConfig, "paths" | "colorSchemes" | "disableTelemetry">,
   packageManager: PackageManager = detectPackageManager(appDir),
 ): RenderedTemplate[] {
   const { paths } = config;

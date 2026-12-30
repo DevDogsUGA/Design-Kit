@@ -43,7 +43,6 @@ import {
   writeDesignKitConfig,
 } from "../core/config";
 import {
-  type ConfirmFn,
   isInteractive,
   PromptCancelledError,
   promptOutput,
@@ -122,6 +121,7 @@ import {
   type ThemeInfo,
   toAppPath,
 } from "./doctor";
+
 export interface InitOptions extends SharedCliOptions {
   /** Starter components. Without it, an interactive run shows a checklist. */
   components?: string[] | "none";
@@ -166,7 +166,6 @@ export interface InitDeps {
   selectColorSchemes?: (
     selected: readonly ColorScheme[],
   ) => Promise<ColorScheme[] | symbol>;
-  confirm?: ConfirmFn;
 }
 
 /** Offered by the checklist, but not selected. */
@@ -806,14 +805,13 @@ function sortKeys(value: unknown): unknown {
 /**
  * Creates a generated file and records its hash. It never records the hash of
  * a file with other content, because `update` would then overwrite that file.
- * Returns why it left such a file alone, or null when the template is in place.
  */
 function writeTemplate(
   files: ProjectFiles,
   config: DesignKitConfig,
   { path, content }: RenderedTemplate,
   result: CommandResult,
-): "outdated" | "modified" | null {
+): void {
   // .storybook/main.js and .storybook/main.ts must not both exist.
   const stem = path.startsWith(".storybook/") ? path.replace(/\.ts$/, "") : "";
   const other = stem ? findConfigFile(files.appDir, stem) : null;
@@ -826,14 +824,13 @@ function writeTemplate(
     const untouched = recorded !== undefined && hasHash(current, recorded);
     const reason = untouched ? "outdated" : "modified";
     result.skipped.push({ path: target, reason });
-    return reason;
+    return;
   }
   if (current === null && !files.create(path, content)) {
     result.skipped.push({ path, reason: "modified" });
-    return "modified";
+    return;
   }
   config.templateHashes = { ...config.templateHashes, [path]: hash };
-  return null;
 }
 
 interface WantedPackage {
