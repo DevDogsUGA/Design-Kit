@@ -122,12 +122,12 @@ async function runJson(...args: string[]): Promise<CommandResult> {
   expect(result.command).toBe("gate");
   return result;
 }
-/** The result, and what it says about a story in Svelte. */
-async function runSvelte() {
+/** The result, and what it says about a story in Marko. */
+async function runMarko() {
   const { gate } = await runJson();
   return {
     state: gate?.state,
-    story: gate?.items.find(({ story }) => story.endsWith(".svelte")),
+    story: gate?.items.find(({ story }) => story.endsWith(".marko")),
     notes: gate?.notes.filter((note) => note.includes("the type of the story")),
   };
 }
@@ -592,9 +592,9 @@ describe("design-kit gate --host local", () => {
       write("design-kit.json", "{}");
       write(
         ".storybook/main.ts",
-        'export default { stories: ["../src/**/*.story.svelte"] };\n',
+        'export default { stories: ["../src/**/*.story.marko"] };\n',
       );
-      write("src/badge.story.svelte", "<p>Badge</p>\n");
+      write("src/badge.story.marko", "<p>Badge</p>\n");
       git("rm", "--quiet", BADGE);
       commit("An app at the root, and no badge");
       expect(badgeOf(await runJson())).toMatchObject({ state: "unknown" });
@@ -807,22 +807,22 @@ describe("a branch on top of another one", () => {
 });
 
 describe("a story of a type that the check cannot read", () => {
-  const TAG = `${APP}/src/ui/tag.stories.svelte`;
+  const TAG = `${APP}/src/ui/tag.stories.marko`;
   beforeEach(() => {
     git("switch", "main");
     write(
       `${APP}/.storybook/main.ts`,
-      'export default { stories: ["../src/**/*.stories.@(tsx|svelte)"] };\n',
+      'export default { stories: ["../src/**/*.stories.@(tsx|marko)"] };\n',
     );
     write(TAG, "<p>One</p>\n");
-    commit("A story in Svelte");
+    commit("A story in Marko");
     git("switch", "--create", "feat/tag");
   });
 
   it("holds nothing back while it stays the same, and a note names it", async () => {
     write("README.md", "New\n");
     commit("Another file");
-    expect(await runSvelte()).toEqual({
+    expect(await runMarko()).toEqual({
       state: "passed",
       story: undefined,
       notes: [expect.stringContaining(TAG)],
@@ -832,11 +832,11 @@ describe("a story of a type that the check cannot read", () => {
   it("waits when it changes", async () => {
     write(TAG, "<p>Two</p>\n");
     commit("Edit the story");
-    expect(await runSvelte()).toMatchObject({
+    expect(await runMarko()).toMatchObject({
       state: "pending",
       story: {
         state: "unknown",
-        reasons: [expect.stringContaining(".svelte")],
+        reasons: [expect.stringContaining(".marko")],
       },
       notes: [],
     });
@@ -844,14 +844,14 @@ describe("a story of a type that the check cannot read", () => {
 
   it("waits when it takes the place of a story that the check can read", async () => {
     git("rm", "--quiet", CARD);
-    write(`${APP}/src/ui/card.stories.svelte`, "<p>Card</p>\n");
-    commit("Write the story of card in Svelte");
-    expect((await runSvelte()).state).toBe("pending");
+    write(`${APP}/src/ui/card.stories.marko`, "<p>Card</p>\n");
+    commit("Write the story of card in Marko");
+    expect((await runMarko()).state).toBe("pending");
   });
 
   it("can go", async () => {
     git("rm", "--quiet", TAG);
     commit("Delete the story");
-    expect(await runSvelte()).toMatchObject({ state: "passed", notes: [] });
+    expect(await runMarko()).toMatchObject({ state: "passed", notes: [] });
   });
 });

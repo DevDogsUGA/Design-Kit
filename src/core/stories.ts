@@ -1537,6 +1537,11 @@ export interface ModuleSpecifier {
   isUnclear?: true;
   /** Only in Sass and Less, for a file that may be missing. */
   isOptional?: true;
+  /**
+   * Loader for this import when a file holds blocks of different kinds, such as
+   * `<style lang="scss">` in a `.vue` file. Left out when the file name decides.
+   */
+  loader?: "script" | "css" | "sass" | "less";
 }
 
 const MOCK_METHODS =
@@ -1570,7 +1575,9 @@ export function moduleSpecifiers(
       });
     }
   };
-  const visit = (node: Node): void => {
+  const stack: Node[] = [file];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       add(node.moduleSpecifier, namesTaken(ts, node), typeMark(ts, node));
     } else if (ts.isExternalModuleReference(node)) {
@@ -1591,9 +1598,14 @@ export function moduleSpecifiers(
     } else if (isFileUrl(ts, node)) {
       add(node.arguments?.[0], undefined, { isUrl: true });
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
+    const children: Node[] = [];
+    ts.forEachChild(node, (child) => {
+      children.push(child);
+    });
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      stack.push(children[index]!);
+    }
+  }
   return found;
 }
 

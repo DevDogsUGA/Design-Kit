@@ -5,7 +5,7 @@
  */
 import type * as TsMorph from "ts-morph";
 import { nodesIn } from "../core/bindings";
-import { MDX_FILE, SCRIPT_FILE } from "../core/imports";
+import { COMPONENT_FILE, MDX_FILE, SCRIPT_FILE } from "../core/imports";
 import {
   findMetaObject,
   loadTs,
@@ -108,6 +108,7 @@ export function readsTags(text: string, fileName: string): boolean {
   if (!text.includes("tags") && !text.includes("composed")) return false;
   if (MDX_FILE.test(fileName))
     return /[.["'`]tags\b|\{[^}]*\btags\b[^}]*\}\s*=/.test(text);
+  if (COMPONENT_FILE.test(fileName)) return /\b(?:tags|composed)\b/.test(text);
   if (!SCRIPT_FILE.test(fileName)) return false;
   const ts = loadTs();
   for (const node of nodesIn(ts, parseSource(ts, text, fileName))) {

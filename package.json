@@ -162,6 +162,7 @@
     }
   },
   "devDependencies": {
+    "@astrojs/compiler-rs": "0.6.0",
     "@eslint/js": "10.0.1",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@storybook/addon-a11y": "11.0.7",
@@ -178,6 +179,7 @@
     "@types/semver": "7.8.0",
     "@vitejs/plugin-react": "6.3.1",
     "@vitest/browser-playwright": "5.1.2",
+    "@vue/compiler-sfc": "3.5.48",
     "ajv": "8.20.0",
     "bippy": "0.6.1",
     "cn": "0.5.2",
@@ -195,6 +197,7 @@
     "sass": "2.3.0",
     "storybook": "11.0.7",
     "storybook-addon-tag-badges": "4.1.2",
+    "svelte": "5.63.0",
     "tailwindcss": "4.3.5",
     "tsdown": "0.23.10",
     "typescript": "6.0.3",
