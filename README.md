@@ -525,7 +525,9 @@ export const SignedOut = {
 
 Call the function of your server that makes the page, and do not copy its output. The story then imports the file of the server, so an edit there opens the approval of the page again. A browser loads that file too, so it must not need a `node:` module when it loads. Move the markup, the CSS and the script to a file of their own if it does.
 
-`mountHtmlPage` returns a function that removes the markup, styles, timers and listeners. It also cleans up when Storybook removes the root or when you mount a page in the same root again. With a script, `root` must already be in the document.
+`mountHtmlPage` puts the styles in the preview document and runs the script with that document's `window` and `document`. It returns a function that removes the page. It also cleans up when Storybook removes the root or when you mount a page in the same root again. If Storybook puts the same root back, the page mounts again. With a script, `root` must already be in the document.
+
+The studio gives each preview its own frame. In Storybook's docs, set `parameters.docs.story.inline` to `false` to give each story its own frame. Two pages in the same preview share CSS, and the second mount prints a warning.
 
 No form is sent, and the listeners of the page still run. A link does not leave the preview, except one to a place in the same page, such as `#top`.
 
@@ -533,8 +535,7 @@ The page differs from a real one in these points:
 
 - The script runs in a function. A `var` or a `function` at its top level is not global.
 - An attribute such as `onclick="save()"` finds only what the script puts on `window`, as in `window.save = save`.
-- `setTimeout`, `setInterval` and `requestAnimationFrame` stop with the page, including calls through the script's `window`.
-- The styles use CSS `@scope`, with the mount root taking the place of `:root`, `html` and `body` in leading selectors. Fonts, animation names and rules loaded by CSS `@import` are shared across the preview document while the page is mounted.
+- Cleanup removes listeners, timeouts, intervals and animation frames registered during the script or a callback that it registered. Work that starts later in a promise can stay after cleanup.
 - A `<script>` tag inside `html` does not run. Pass its text as `script`.
 - A script that sets `location.href` leaves the preview. Pass a stand-in for `location` in `globals`.
 

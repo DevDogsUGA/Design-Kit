@@ -193,6 +193,31 @@ try {
   });
 
   await check(
+    "restores the address after two pages set fragments",
+    async (frame) => {
+      await frame.evaluate(() => {
+        const a = document.getElementById("root");
+        const b = document.body.appendChild(document.createElement("div"));
+        window.history.replaceState({}, "", "#top");
+        window.first = window.mountHtmlPage(a, {
+          html: '<a href="#a">First</a>',
+        });
+        window.second = window.mountHtmlPage(b, {
+          html: '<a href="#b">Second</a>',
+        });
+      });
+      await frame.click('a[href="#a"]');
+      await frame.waitForFunction(() => location.hash === "#a");
+      await frame.click('a[href="#b"]');
+      await frame.waitForFunction(() => location.hash === "#b");
+      await frame.evaluate(() => window.first());
+      assert.equal(await frame.evaluate(() => location.hash), "#b");
+      await frame.evaluate(() => window.second());
+      assert.equal(await frame.evaluate(() => location.hash), "#top");
+    },
+  );
+
+  await check(
     "blocks a fragment resolved against a different base URL",
     async (frame) => {
       await frame.evaluate(() => {
@@ -231,16 +256,64 @@ try {
     assert.deepEqual(prevented, [true, true]);
   });
 
-  await check("scopes page CSS and preserves page styles", async (frame) => {
-    const result = await frame.evaluate(() => {
-      const first = document.getElementById("root");
-      const second = document.body.appendChild(document.createElement("div"));
-      const html = '<button class="action">Action</button>';
-      window.mountHtmlPage(first, {
-        html,
-        css: `
-          :root { --ink: rgb(1, 2, 3); }
-          html { --size: 22px; }
+  await check(
+    "gives the script the real window and document",
+    async (frame) => {
+      const result = await frame.evaluate(() => {
+        const root = document.getElementById("root");
+        window.mountHtmlPage(root, {
+          html: "<p>Page</p>",
+          script: `
+          const fn = Object.assign(() => {}, { version: "1.2" });
+          window.onload = fn;
+          window.onresize = fn;
+          window.onerror = null;
+          window.name = "preview";
+          window.own = fn;
+          document.addEventListener("test", window.own);
+          document.removeEventListener("test", fn);
+          const event = new MouseEvent("click", { view: window });
+          document.querySelector("p").textContent = JSON.stringify([
+            this === window, document.defaultView === window, window === self,
+            window.name, event.view === window, window.own === fn, window.own.version
+          ]);
+        `,
+        });
+        return JSON.parse(root.textContent);
+      });
+      assert.deepEqual(result, [
+        true,
+        true,
+        true,
+        "preview",
+        true,
+        true,
+        "1.2",
+      ]);
+    },
+  );
+
+  await check(
+    "uses the document cascade and warns when pages share it",
+    async (frame) => {
+      const warnings = [];
+      const onConsole = (message) => {
+        if (message.type() === "warning") warnings.push(message.text());
+      };
+      frame.page().on("console", onConsole);
+      const result = await frame.evaluate(() => {
+        const first = document.getElementById("root");
+        const second = document.body.appendChild(document.createElement("div"));
+        const html =
+          '<button class="action">Action</button><p class="lead">Page</p><nav>Menu</nav>';
+        second.className = "second";
+        document.documentElement.classList.add("dark");
+        window.mountHtmlPage(first, {
+          html,
+          script: 'document.body.classList.add("open");',
+          css: `
+          :where(:root) { --ink: rgb(1, 2, 3); }
+          html.dark { --size: 22px; font-size: 10px; }
           body { --weight: 700; }
           html body .action {
             color: var(--ink);
@@ -248,33 +321,53 @@ try {
             font-weight: var(--weight);
             animation: html-page-pulse 5s infinite;
           }
+          nav { display: none; }
+          body.open nav { display: block; }
+          body p { color: red; }
+          :is(html, body) p { padding-left: 5px; }
+          .lead { color: blue; margin-top: 2rem; }
           @keyframes html-page-pulse { from { opacity: 0.5; } to { opacity: 1; } }
           @font-face { font-family: HtmlPageCheck; src: local("Arial"); }
         `,
+        });
+        window.mountHtmlPage(second, {
+          html,
+          css: ".second .action { color: blue; }",
+        });
+        const button = first.querySelector("button");
+        const style = getComputedStyle(button);
+        return [
+          style.color,
+          style.fontSize,
+          style.fontWeight,
+          button.getAnimations().length,
+          [...document.fonts].some(({ family }) => family === "HtmlPageCheck"),
+          getComputedStyle(second.querySelector("button")).color,
+          getComputedStyle(document.body).getPropertyValue("--weight"),
+          getComputedStyle(first.querySelector("nav")).display,
+          getComputedStyle(first.querySelector(".lead")).color,
+          getComputedStyle(first.querySelector(".lead")).marginTop,
+          getComputedStyle(first.querySelector(".lead")).paddingLeft,
+        ];
       });
-      window.mountHtmlPage(second, { html, css: ".action { color: blue; }" });
-      const button = first.querySelector("button");
-      const style = getComputedStyle(button);
-      return [
-        style.color,
-        style.fontSize,
-        style.fontWeight,
-        button.getAnimations().length,
-        [...document.fonts].some(({ family }) => family === "HtmlPageCheck"),
-        getComputedStyle(second.querySelector("button")).color,
-        getComputedStyle(document.body).getPropertyValue("--weight"),
-      ];
-    });
-    assert.deepEqual(result, [
-      "rgb(1, 2, 3)",
-      "22px",
-      "700",
-      1,
-      true,
-      "rgb(0, 0, 255)",
-      "",
-    ]);
-  });
+      frame.page().off("console", onConsole);
+      assert.deepEqual(result, [
+        "rgb(1, 2, 3)",
+        "22px",
+        "700",
+        1,
+        true,
+        "rgb(0, 0, 255)",
+        "700",
+        "block",
+        "rgb(0, 0, 255)",
+        "20px",
+        "5px",
+      ]);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /share.*styles/);
+    },
+  );
 
   await check("takes everything back", async (frame) => {
     const result = await frame.evaluate(async () => {
@@ -293,7 +386,7 @@ try {
             setInterval(() => calls.push("interval"), 20);
             requestAnimationFrame(function again() { calls.push("frame"); requestAnimationFrame(again); });
             document.addEventListener("keydown", () => calls.push("key"));
-            Promise.resolve().then(() => new Promise((done) => window.setTimeout(done, 60))).then(() => setTimeout(() => calls.push("late"), 0));
+            window.setTimeout(() => window.setTimeout(() => calls.push("late"), 0), 60);
             function later() {}
           `,
           globals: { fetch: (path) => `answer for ${path}` },
@@ -333,6 +426,62 @@ try {
       dropped: [],
       styles: 0,
     });
+  });
+
+  await check("tracks what a registered callback starts", async (frame) => {
+    const result = await frame.evaluate(async () => {
+      const root = document.getElementById("root");
+      const seen = [];
+      const unmount = window.mountHtmlPage(root, {
+        html: "<button>Go</button>",
+        globals: { seen },
+        script: `
+          const listener = {
+            handleEvent(event) {
+              seen.push(event.currentTarget.tagName);
+              document.documentElement.addEventListener("test", () => seen.push("html"));
+              window.setInterval(() => seen.push("interval"), 10);
+            },
+          };
+          document.body.addEventListener("run", listener, { once: true });
+          document.body.addEventListener("run", listener, { once: true });
+          const fn = () => seen.push("removed");
+          document.body.addEventListener("test", fn, true);
+          document.body.removeEventListener("test", fn, true);
+          Promise.resolve().then(() => window.addEventListener("test", () => seen.push("promise")));
+        `,
+      });
+      document.body.dispatchEvent(new Event("run"));
+      document.body.dispatchEvent(new Event("run"));
+      unmount();
+      await new Promise((done) => setTimeout(done, 50));
+      document.body.dispatchEvent(new Event("test", { bubbles: true }));
+      return seen;
+    });
+    assert.deepEqual(result, ["BODY", "promise"]);
+  });
+
+  await check("restores a root that returns to the document", async (frame) => {
+    const result = await frame.evaluate(async () => {
+      const root = document.getElementById("root");
+      const unmount = window.mountHtmlPage(root, {
+        html: "<p>Page</p>",
+        css: "p { color: rgb(1, 2, 3); }",
+        script: 'document.querySelector("p").textContent = "Ready";',
+      });
+      root.remove();
+      await new Promise((done) => setTimeout(done, 20));
+      const detached = document.head.querySelectorAll("style").length;
+      document.body.append(root);
+      await new Promise((done) => setTimeout(done, 20));
+      const attached = [
+        root.textContent,
+        getComputedStyle(root.querySelector("p")).color,
+      ];
+      unmount();
+      return [detached, attached, root.textContent];
+    });
+    assert.deepEqual(result, [0, ["Ready", "rgb(1, 2, 3)"], ""]);
   });
 
   await check("runs what waits for the page to load", async (frame) => {
