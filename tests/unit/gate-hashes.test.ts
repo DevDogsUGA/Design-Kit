@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import {
   afterAll,
   afterEach,
@@ -4358,6 +4358,216 @@ it("looks up a story's siblings without scanning the commit paths", async () => 
   expect(list).not.toHaveBeenCalledWith(join(appDir, "src/ui"));
 });
 
+describe("files that count by how Vite loads them", () => {
+  const asset = "apps/web/src/reference";
+  const storyFile = "apps/web/src/ui/matrix.stories.tsx";
+  const imports = [
+    { name: "an import", query: "", reads: true },
+    { name: "raw", query: "?raw", reads: false },
+    { name: "a URL", query: "?url", reads: false },
+    { name: "inline", query: "?inline", reads: true },
+    { name: "no inline", query: "?no-inline", reads: true },
+    { name: "a raw value", query: "?raw=0", reads: true },
+    { name: "a URL value", query: "?url=x", reads: true },
+    { name: "a worker URL", query: "?worker&url", reads: true },
+    { name: "a shared worker URL", query: "?url&sharedworker", reads: true },
+  ];
+  const types = [
+    {
+      name: "a script",
+      ext: ".ts",
+      text: 'import value from "./behind.ts"; export default value;',
+      follows: true,
+    },
+    {
+      name: "a PostCSS sheet",
+      ext: ".pcss",
+      text: '@import "./behind.pcss";',
+      follows: true,
+    },
+    {
+      name: "a .postcss sheet",
+      ext: ".postcss",
+      text: '@import "./behind.pcss";',
+      follows: true,
+    },
+    {
+      name: "JSON",
+      ext: ".json",
+      text: '{"name":"./behind.ts"}',
+      follows: false,
+    },
+    { name: "a JPEG asset", ext: ".jfif", text: "image bytes", follows: false },
+    {
+      name: "an unreadable source",
+      ext: ".zig",
+      text: 'const p = @import("behind.ts");',
+      follows: true,
+    },
+    {
+      name: "a file without an extension",
+      ext: "",
+      text: '#include "behind.ts"',
+      follows: true,
+    },
+  ];
+  const depths = ["direct", "through a script", "through an index"];
+
+  it.each(depths)("counts the right files %s", async (depth) => {
+    const matrix = imports.flatMap(({ name, query, reads }) =>
+      types.map(({ name: type, ext, text, follows }) => ({
+        name: `${name} of ${type}`,
+        query,
+        ext,
+        text,
+        behind: reads && follows,
+      })),
+    );
+    const files: Files = {
+      [`${asset}/behind.ts`]: "export default 1;",
+      [`${asset}/behind.pcss`]: ".before {}",
+      "packages/unrelated/package.json": json({ name: "unrelated" }),
+      "packages/unrelated/src/other.ts": "export default 1;",
+    };
+    for (const [i, row] of matrix.entries()) {
+      const specifier = `../reference/input${i}${row.ext}${row.query}`;
+      const entry = storyFile.replace("matrix", `matrix${i}`);
+      const holder = `matrix-${i}`;
+      const from =
+        depth === "through an index" ? `./${holder}/index` : `./${holder}`;
+      files[`${asset}/input${i}${row.ext}`] = row.text;
+      if (depth === "direct") {
+        files[entry] =
+          `import x from "${specifier}"; export default { render: () => x };`;
+      } else {
+        files[entry] =
+          `import x from "${from}"; export default { render: () => x };`;
+        if (depth === "through an index")
+          files[`apps/web/src/ui/${holder}/index.ts`] =
+            `export { default } from "../${specifier}";`;
+        else
+          files[`apps/web/src/ui/${holder}.ts`] =
+            `import x from "${specifier}"; export default () => x;`;
+      }
+    }
+    const before = await read(checkout({ files }));
+    const behind = await read(
+      checkout({
+        files: {
+          ...files,
+          [`${asset}/behind.ts`]: "export default 2;",
+          [`${asset}/behind.pcss`]: ".after {}",
+        },
+      }),
+    );
+    const own = await read(
+      checkout({
+        files: {
+          ...files,
+          ...Object.fromEntries(
+            matrix.map(({ ext, text }, i) => [
+              `${asset}/input${i}${ext}`,
+              `${text}\n`,
+            ]),
+          ),
+        },
+      }),
+    );
+    const other = await read(
+      checkout({
+        files: {
+          ...files,
+          "packages/unrelated/src/other.ts": "export default 2;",
+        },
+      }),
+    );
+    const behindChanges = compareItems(before, behind);
+    const ownChanges = compareItems(before, own);
+    const otherChanges = compareItems(before, other);
+    for (const [i, row] of matrix.entries()) {
+      const entry = storyFile.replace("matrix", `matrix${i}`);
+      expect.soft(before[entry]?.kind, row.name).toBe("known");
+      expect.soft(ownChanges[entry], row.name).toBe("changed");
+      expect
+        .soft(behindChanges[entry], row.name)
+        .toBe(row.behind ? "changed" : "unchanged");
+      expect.soft(otherChanges[entry], row.name).toBe("unchanged");
+    }
+  });
+
+  it("counts a workspace dependency and expands to the repository for an outside path", async () => {
+    const input = `${asset}/input.zig`;
+    const files = {
+      [storyFile]:
+        'import x from "../reference/input.zig"; export default { render: () => x };',
+      [input]: 'const p = @import("behind.zig");',
+      [`${asset}/behind.zig`]: "red",
+      "packages/unrelated/package.json": json({ name: "unrelated" }),
+      "packages/unrelated/src/row.ts": "export default 1;",
+    };
+    const sdk = "packages/shared/src/index.ts";
+    const before = checkout({ files });
+    const after = checkout({
+      files: { ...files, [sdk]: "export const mark = 2;" },
+    });
+    const result = await readDecideItems({
+      base: before,
+      head: after,
+      app: "apps/web",
+      installed: trusted,
+    });
+    expect(result.after[storyFile]).toMatchObject({
+      kind: "known",
+      standIns: ["@acme/sdk", "@acme/shared", "web"],
+      files: { [sdk]: expect.any(String) },
+    });
+    expect(result.items.find(({ story }) => story === storyFile)?.state).toBe(
+      "changed",
+    );
+    expect(result.notes).toContain(
+      `${input} has imports that Design-Kit cannot read. The check counts the files of web, @acme/sdk, @acme/shared.`,
+    );
+
+    const outside = {
+      ...files,
+      [input]: 'const p = @import("../../../packages/shared/src/index.ts");',
+    };
+    const { before: narrow, after: wide } = await between(outside, {
+      "packages/unrelated/src/row.ts": "export default 2;",
+    });
+    expect(compareItems(narrow, wide)[storyFile]).toBe("changed");
+    expect(Object.keys(wide[storyFile]?.files ?? {})).not.toContain(
+      "packages/sdk/README.md",
+    );
+  });
+
+  it.each(["URL", "CSS url()"])(
+    "follows only the file at a %s address",
+    async (mode) => {
+      const input = `${asset}/input.zig`;
+      const behind = `${asset}/behind.zig`;
+      const files = {
+        [input]: 'const p = @import("behind.zig");',
+        [behind]: "red",
+        [storyFile]:
+          mode === "URL"
+            ? 'const x = new URL("../reference/input.zig", import.meta.url); export default { render: () => x.href };'
+            : 'import "./matrix.css"; export default { render: () => "" };',
+        "apps/web/src/ui/matrix.css":
+          '.a { background: url("../reference/input.zig") }',
+      };
+      const result = await between(files, { [behind]: "blue" });
+      expect(result.after[storyFile]).toMatchObject({
+        kind: "known",
+        files: { [input]: expect.any(String) },
+      });
+      expect(compareItems(result.before, result.after)[storyFile]).toBe(
+        "unchanged",
+      );
+    },
+  );
+});
+
 describe("a component of a type without a reader", () => {
   const DART = 'import "theme.dart";\nclass Native extends Widget {}\n';
   const hashOf = async (files: Record<string, string>, name: string) =>
@@ -4368,11 +4578,6 @@ describe("a component of a type without a reader", () => {
       "the story imports as its component",
       'import Native from "./native.dart";\nexport default { component: Native };\n',
       { "native.dart": DART },
-    ],
-    [
-      "the story names in an address",
-      'const file = new URL("../screens/home.swift", import.meta.url);\nexport default { render: () => file.href };\n',
-      { "../screens/home.swift": "import SwiftUI\n" },
     ],
     [
       "is beside the story",
@@ -4394,7 +4599,7 @@ describe("a component of a type without a reader", () => {
       'import Native from "./native.widget";\nexport default { component: Native };\n',
       { "native.widget": "Native = 1\n" },
     ],
-  ])("is unknown when it %s", async (_name, text, files) => {
+  ])("counts the package when it %s", async (_name, text, files) => {
     const hash = await hashOf(
       {
         "apps/web/src/ui/native.stories.js": text,
@@ -4407,14 +4612,15 @@ describe("a component of a type without a reader", () => {
       },
       "native.stories.js",
     );
-    expect(hash).toMatchObject({ kind: "unknown", files: null });
     const [path = ""] = Object.keys(files);
-    expect(hash.kind === "unknown" && hash.reasons.join()).toContain(
-      `"${extname(path)}"`,
-    );
+    expect(hash).toMatchObject({
+      kind: "known",
+      standIns: expect.arrayContaining(["web"]),
+      files: { [posix.join("apps/web/src/ui", path)]: expect.any(String) },
+    });
   });
 
-  it("is known when the story names only files that import nothing", async () => {
+  it("counts plain files and still identifies unreadable sources", async () => {
     const names = [
       ...["logo.png", "logo.svg", "face.woff2", "words.txt", "rows.csv"],
       ...[
@@ -4437,7 +4643,16 @@ describe("a component of a type without a reader", () => {
       },
       "pictures.stories.js",
     );
-    expect(hash.kind).toBe("known");
+    expect(hash).toMatchObject({
+      kind: "known",
+      standIns: expect.arrayContaining(["web"]),
+      files: {
+        "apps/web/lib/native.dart": expect.any(String),
+        "apps/web/src/ui/files/wave.glsl": expect.any(String),
+        "apps/web/src/ui/files/query.graphql": expect.any(String),
+        "apps/web/src/ui/files/logo.png": expect.any(String),
+      },
+    });
   });
 
   it.each(["raw", "url"])(

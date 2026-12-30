@@ -1,15 +1,8 @@
 /** The app's files behind each item: what it uses, and a hash of each file. */
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { DesignKitConfig } from "../core/config";
-import { isPlainFile, pickComponent } from "../core/find-component";
-import {
-  COMPONENT_FILE,
-  loaderOf,
-  MDX_FILE,
-  SCRIPT_FILE,
-  withoutQuery,
-} from "../core/imports";
+import { loaderOf, MDX_FILE, withoutQuery } from "../core/imports";
 import type { ReExport } from "../core/stories";
 import { sha256 } from "../core/transaction";
 import type { CommitFiles } from "./commit-files";
@@ -25,6 +18,8 @@ import {
   createSourceFiles,
   type OpenFiles,
   type Problem,
+  needsPackageFiles,
+  readsOnlyBytes,
   STORY_SUFFIX,
   type Target,
 } from "./source-files";
@@ -100,6 +95,10 @@ const IN_BUILD = ["", " in a build"];
 /** What the imports of one file lead to. */
 interface Reached {
   files: string[];
+  /** The file itself counts for an import that takes bytes or an address. */
+  assets: string[];
+  /** Everything from an unreadable file's package that counts as bytes. */
+  fallback: Extract<Target, { kind: "built" }>[];
   /**
    * Everything that a build loads for the imports that it keeps without a name,
    * such as `import { type T }` with `verbatimModuleSyntax`. Those imports only
@@ -273,7 +272,10 @@ export function createSourceReader({
     const theme = themeSheets.read(paths.theme, files);
     const themeFiles = new Set(theme.sheets.map(({ file }) => file));
     const reachedFrom = new Map<string, Reached>();
-    const stylesOf = new Map<string, Pick<Reached, "files" | "problems">>();
+    const stylesOf = new Map<
+      string,
+      Pick<Reached, "files" | "assets" | "problems">
+    >();
     const runningWith = new Map<string, Set<string>>();
     const owners = findOwners();
 
@@ -281,7 +283,11 @@ export function createSourceReader({
     function filesBehind(specifier: string, from: string): string[] {
       return files
         .resolveAll(specifier, from)
-        .flatMap((target) => (target.kind === "file" ? [target.file] : []));
+        .flatMap((target) =>
+          target.kind === "file" && !readsOnlyBytes(target.file, specifier)
+            ? [target.file]
+            : [],
+        );
     }
 
     function findOwners() {
@@ -401,6 +407,10 @@ export function createSourceReader({
                 ]);
               for (const entry of note(target, more)) found.add(entry);
               if (target.kind !== "file") continue;
+              if (readsOnlyBytes(target.file, specifier)) {
+                more.assets.push(target.file);
+                continue;
+              }
               const to = { file: target.file, hasNoLine };
               if (name !== null || next === null) {
                 queue.push({
@@ -442,6 +452,7 @@ export function createSourceReader({
       if (running.length === 0) return [];
       for (const file of running)
         into.links.push([index, `${name} runs ${pathInHash(file)}`]);
+      into.assets.push(...held.assets);
       into.standIns.push(...held.standIns);
       into.quiet.push(...held.quiet);
       into.problems.push(...held.problems);
@@ -467,7 +478,11 @@ export function createSourceReader({
             false,
             entry,
           )) {
-            if (target.kind === "file" && !themeFiles.has(target.file))
+            if (
+              target.kind === "file" &&
+              !themeFiles.has(target.file) &&
+              !readsOnlyBytes(target.file, entry.text, entry)
+            )
               running.add(target.file);
             if (target.kind === "built")
               for (const item of target.files) running.add(item);
@@ -543,10 +558,13 @@ export function createSourceReader({
      * change every item. So this leaves out what such a script does when it
      * loads, such as a class that it sets on the page.
      */
-    function stylesBehind(start: string): Pick<Reached, "files" | "problems"> {
+    function stylesBehind(
+      start: string,
+    ): Pick<Reached, "files" | "assets" | "problems"> {
       let styles = stylesOf.get(start);
       if (styles) return styles;
       const found = new Set<string>();
+      const assets = new Set<string>();
       const problems: Problem[] = [];
       const seen = new Set([start]);
       // A set also visits what the loop adds.
@@ -563,19 +581,26 @@ export function createSourceReader({
             false,
             entry,
           )) {
+            if (
+              target.kind === "file" &&
+              readsOnlyBytes(target.file, entry.text, entry)
+            ) {
+              if (!themeFiles.has(target.file)) assets.add(target.file);
+              continue;
+            }
             const more = nothingReached();
             const behindIt =
               target.kind === "file" ? [target.file] : note(target, more);
             problems.push(...more.problems.filter((item) => item.isHidden));
             for (const item of behindIt) {
-              if (loaderOf(item) !== "script") {
+              if (loaderOf(item) !== "script" || needsPackageFiles(item)) {
                 if (!themeFiles.has(item)) found.add(item);
               } else if (target.kind === "file") seen.add(item);
             }
           }
         }
       }
-      styles = { files: [...found], problems };
+      styles = { files: [...found], assets: [...assets], problems };
       stylesOf.set(start, styles);
       return styles;
     }
@@ -602,6 +627,8 @@ export function createSourceReader({
       const source = load(file);
       if (source?.problems) found.problems.push(...source.problems);
       const reached = new Set<string>();
+      const assets = new Set<string>();
+      found.fallback = files.unreadableSource(file);
       const running = new Set<string>();
       const targets = (source?.imports ?? []).flatMap((entry, place) => {
         const { text, names, isSearched, isType, inlineTypes } = entry;
@@ -609,14 +636,20 @@ export function createSourceReader({
         return isSearched || isType
           ? []
           : files.resolveAll(text, file, false, entry).map((target, index) => ({
-              ...{ target, text, names, onlyRuns: inlineTypes !== undefined },
+              ...{
+                target,
+                entry,
+                text,
+                names,
+                onlyRuns: inlineTypes !== undefined,
+              },
               // A promotion can change the text of the import, but not its
               // place.
               line: (path: string) =>
                 `${pathInHash(file)} ${place} ${path}${IN_BUILD[index]}`,
             }));
       });
-      for (const { target, text, names, onlyRuns, line } of targets) {
+      for (const { target, entry, text, names, onlyRuns, line } of targets) {
         for (const entry of note(target, found)) reached.add(entry);
         const choice = choiceOf(target);
         if (choice) found.links.push([choice.by, line(choice.path)]);
@@ -624,6 +657,10 @@ export function createSourceReader({
         // The tracer covers the files of the theme.
         if (themeFiles.has(target.file)) {
           found.showsTheme ||= withoutQuery(text) !== text;
+          continue;
+        }
+        if (readsOnlyBytes(target.file, text, entry)) {
+          assets.add(target.file);
           continue;
         }
         const next = behind(target.file, names, owners);
@@ -634,8 +671,11 @@ export function createSourceReader({
         } else if (commit && !next.files.includes(target.file)) {
           const styles = stylesBehind(target.file);
           for (const entry of styles.files) reached.add(entry);
+          for (const entry of styles.assets) assets.add(entry);
           found.problems.push(...styles.problems);
         }
+        for (const entry of next.assets)
+          if (!themeFiles.has(entry)) assets.add(entry);
         found.links.push(...next.links);
         found.whole.push(...next.whole);
         found.missing.push(...next.missing);
@@ -644,6 +684,7 @@ export function createSourceReader({
         found.problems.push(...next.problems);
       }
       found.files = [...reached];
+      found.assets = [...assets];
       found.running = [...running];
       reachedFrom.set(file, found);
       return found;
@@ -682,7 +723,14 @@ export function createSourceReader({
     const described = new Set(items.map(({ id }) => id));
     const showing = new Map<string, boolean>();
     const readsTags = (file: string) => load(file)?.readsTags === true;
-    const reached = entries.map((entry) => reach([entry]));
+    const roots = entries.map((entry, index) => {
+      const beside =
+        items[index]?.kind === "docs" ? [] : files.componentFiles(entry);
+      const selected =
+        beside.length > 1 ? beside : beside.filter(needsPackageFiles);
+      return [entry, ...selected];
+    });
+    const reached = roots.map(reach);
     const setup = reach(storybook);
     // The theme loads these for every item.
     const builtForTheme = reach(theme.built.flatMap((target) => target.files));
@@ -716,30 +764,45 @@ export function createSourceReader({
 
     return Object.fromEntries(
       items.map(({ id, kind }, index): [string, ItemSources] => {
-        const entry = entries[index]!;
         const own = reached[index]!;
         const showsTheme =
           kind === "docs" ||
           [...own].some((file) => importsOf(file).showsTheme);
-        const traced = showsTheme ? itemTheme.all() : itemTheme.trace(own);
+        const inputs = new Set([
+          ...own,
+          ...[...own].flatMap((file) => importsOf(file).assets),
+        ]);
+        const traced = showsTheme ? itemTheme.all() : itemTheme.trace(inputs);
         const all = new Set([
           ...own,
           ...reach(traced.files),
           ...builtForTheme,
           ...(commit ? setup : []),
         ]);
-        const quiet = [
+        const assets = new Set<string>();
+        const fallback = new Set<Extract<Target, { kind: "built" }>>();
+        for (const file of all) {
+          for (const target of importsOf(file).assets) assets.add(target);
+          for (const target of importsOf(file).fallback) fallback.add(target);
+        }
+        const bytes = new Set([
+          ...assets,
+          ...[...fallback].flatMap(({ files, quiet }) => [...files, ...quiet]),
+        ]);
+        const quiet = new Set([
           ...preview,
           ...theme.built.flatMap((target) => target.quiet),
           ...[...all].flatMap((file) => importsOf(file).quiet),
-          ...[...all].flatMap((file) => publicFiles?.namedBy(file) ?? []),
-        ].filter((file) => !all.has(file));
+          ...[...all, ...assets].flatMap(
+            (file) => publicFiles?.namedBy(file) ?? [],
+          ),
+        ]);
         // The types decide what such a file does, also those behind them.
         if (withTypes && [...all].some(files.writesTypes))
           return [id, compare(id, withTypes()[id]!)];
 
         const uses = new Set<string>();
-        const mine = new Set([entry]);
+        const mine = new Set(roots[index]);
         for (const file of mine) {
           for (const target of importsOf(file).files) {
             const ids = [...(owners(target) ?? [])].filter((own) =>
@@ -748,6 +811,9 @@ export function createSourceReader({
             if (ids.length === 0 || ids.includes(id)) mine.add(target);
             else for (const other of ids) uses.add(other);
           }
+          for (const target of importsOf(file).assets)
+            for (const other of owners(target) ?? [])
+              if (other !== id && described.has(other)) uses.add(other);
         }
         const missing = distinct([
           ...always,
@@ -755,19 +821,20 @@ export function createSourceReader({
         ]);
         const standIns = new Set([
           ...theme.built.map((target) => target.package),
+          ...[...fallback].map((target) => target.package),
           ...[...all].flatMap((file) => importsOf(file).standIns),
         ]);
         const problems = new Map(
           [
             ...problemsForAll,
-            ...(commit ? describeUnread(commit, entry) : []),
+            ...[...fallback].flatMap((target) => target.problems),
             ...[...all].flatMap((file) => importsOf(file).problems),
           ].map((problem) => [problem.text, problem]),
         );
         return [
           id,
           compare(id, {
-            files: hashes(all, quiet, traced),
+            files: hashes(all, quiet, bytes, traced),
             uses: [...uses].sort(),
             ...(missing.length > 0 && { missing }),
             ...(standIns.size > 0 && { standIns: [...standIns].sort() }),
@@ -776,50 +843,6 @@ export function createSourceReader({
         ];
       }),
     );
-
-    /**
-     * Only for a commit. A source file whose imports nobody can read, when it is
-     * the component of the story or when the story names it. An edit behind it
-     * shows in no hash. Outside a commit this would stop every approval.
-     */
-    function describeUnread(commit: CommitFiles, story: string): Problem[] {
-      const source = load(story);
-      if (!source) return [];
-      const assets = new Set<string>();
-      const named = new Set<string>();
-      for (const entry of source.imports) {
-        if (entry.isType || entry.isSearched) continue;
-        for (const target of files.resolveAll(
-          entry.text,
-          story,
-          false,
-          entry,
-        )) {
-          if (target.kind !== "file") continue;
-          if (isAssetQuery(entry.text) || entry.rule === "asset")
-            assets.add(target.file);
-          else
-            for (const file of behind(target.file, entry.names, owners).files)
-              named.add(file);
-        }
-      }
-      const folder = dirname(story);
-      const beside = pickComponent(
-        commit.namesIn(folder),
-        basename(story).replace(STORY_SUFFIX, ""),
-      );
-      if (beside.kind === "file") {
-        const file = join(folder, beside.name);
-        if (!assets.has(file)) named.add(file);
-      }
-      const unread = [...named].filter(
-        (file) => !hasReader(file) && !isPlainFile(file),
-      );
-      return unread.map((file) => ({
-        text: `${commit.nameOf(file)} is a source file of the type "${extname(file)}", and the check cannot read what it imports`,
-        isHidden: true,
-      }));
-    }
 
     /** Adds what an approval from 0.5.0 can have, when that is something else. */
     function compare(id: string, now: ItemSources): ItemSources {
@@ -890,11 +913,19 @@ export function createSourceReader({
 
     function hashes(
       all: ReadonlySet<string>,
-      quiet: Iterable<string>,
+      quiet: ReadonlySet<string>,
+      bytes: ReadonlySet<string>,
       traced: TracedTheme,
     ): Record<string, string> {
       const found = new Map<string, string>();
+      for (const file of bytes) {
+        if (!all.has(file) || needsPackageFiles(file)) {
+          const hash = load(file)?.hash;
+          if (hash !== undefined) found.set(file, hash);
+        }
+      }
       for (const file of quiet) {
+        if (all.has(file)) continue;
         const hash = hashOf(file, all);
         if (hash !== null) found.set(file, hash);
       }
@@ -962,6 +993,8 @@ type Behind = Omit<Reached, "running" | "showsTheme">;
 
 const nothingReached = (): Behind => ({
   files: [],
+  assets: [],
+  fallback: [],
   links: [],
   whole: [],
   missing: [],
@@ -975,11 +1008,3 @@ function distinct(files: readonly MissingFile[]): MissingFile[] {
     (a, b) => (a.file < b.file ? -1 : 1),
   );
 }
-
-/** True for a type of file whose imports Design-Kit finds. */
-const hasReader = (file: string): boolean =>
-  SCRIPT_FILE.test(file) || COMPONENT_FILE.test(file) || MDX_FILE.test(file);
-
-/** A raw or URL import uses the file itself. */
-const isAssetQuery = (specifier: string): boolean =>
-  /(?:^|&)(?:raw|url)(?:[=&]|$)/.test(/\?([^#]*)/.exec(specifier)?.[1] ?? "");

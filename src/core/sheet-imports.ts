@@ -26,9 +26,10 @@ export function cssSpecifiers(
     if (/^(\/\/|[a-z][a-z\d+.-]*:)/i.test(text)) return [];
     const start = match.index + before.length + quote.length;
     const end = start + text.length;
-    return /^@source/i.test(before)
-      ? [{ text, start, end, isSearched: true as const }]
-      : [{ text, start, end }];
+    const specifier: ModuleSpecifier = { text, start, end };
+    if (/^@source/i.test(before)) specifier.isSearched = true;
+    if (/^url\(/i.test(before)) specifier.rule = "asset";
+    return [specifier];
   });
 }
 

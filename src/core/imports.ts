@@ -14,6 +14,8 @@ export const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 export const MDX_FILE = /\.mdx$/;
 /** The only style sheets that the theme and a browser can read as they are. */
 export const STYLE_FILE = /\.css$/;
+/** PostCSS files have CSS imports, even when a build processes their rules. */
+export const CSS_FILE = /\.(?:css|pcss|postcss)$/;
 /** Sass or Less, which a build turns into CSS. */
 export const SHEET_FILE = /\.(scss|sass|less)$/;
 
@@ -26,7 +28,7 @@ export type Loader =
   "script" | "css" | "less" | "sass" | "sass-use" | "sass-import";
 
 export function loaderOf(file: string): Loader {
-  if (STYLE_FILE.test(file)) return "css";
+  if (CSS_FILE.test(file)) return "css";
   const syntax = syntaxOf(file);
   if (syntax === null) return "script";
   return syntax === "less" ? "less" : "sass";

@@ -11,10 +11,12 @@ import {
 } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { readComponentFile } from "../core/component-files";
+import { listNames, pickComponent } from "../core/find-component";
 import type { DesignKitConfig } from "../core/config";
 import {
   besideStyle,
   COMPONENT_FILE,
+  CSS_FILE,
   fileSpecifiers,
   findLoadedFile,
   type Loader,
@@ -23,7 +25,6 @@ import {
   MDX_FILE,
   SCRIPT_FILE,
   SHEET_FILE,
-  STYLE_FILE,
   withoutQuery,
   withoutTilde,
 } from "../core/imports";
@@ -49,7 +50,7 @@ import {
 import { splitPackageSpecifier } from "../core/theme-files";
 import { runCommand, sha256 } from "../core/transaction";
 import { hashSource } from "./approval-file";
-import { type CommitFiles, isInside } from "./commit-files";
+import { type CommitFiles, isInside, readCommitFiles } from "./commit-files";
 import { APPROVALS_FOLDER } from "./contract";
 import { isPlainPackage } from "./package-names";
 import {
@@ -168,10 +169,12 @@ export interface Problem {
 /** Details of one import needed to pick its loader and resolution rules. */
 export type ImportInfo = Pick<
   ModuleSpecifier,
-  "loader" | "rule" | "isUnclear" | "isOptional"
+  "loader" | "rule" | "isUnclear" | "isOptional" | "isUrl"
 >;
 
 export interface OpenFiles {
+  componentFiles: (story: string) => readonly string[];
+  unreadableSource: (file: string) => Extract<Target, { kind: "built" }>[];
   load: (file: string) => SourceFile | null;
   /**
    * The same files with every import of a type as an import of its code. An
@@ -272,6 +275,59 @@ const EMBEDDED_FILE =
  */
 const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
 
+const READABLE_SOURCE = (file: string): boolean =>
+  SCRIPT_FILE.test(file) ||
+  COMPONENT_FILE.test(file) ||
+  MDX_FILE.test(file) ||
+  CSS_FILE.test(file) ||
+  SHEET_FILE.test(file);
+
+const ADDRESS_ASSET =
+  /\.(?:png|apng|jpe?g|jfif|gif|svg|webp|avifs?|ico|cur|bmp|tiff?|heic|psd|jxl|hdr|glb|ktx2|woff2?|tt[fc]|otf|eot|mp[34]|webm|mov|wav|ogg|opus|m4a|aac|flac|vtt|pdf|wasm|bin)$/i;
+
+/**
+ * These types have no imports for a build. A missing type can cause an extra
+ * review because more files count. A missing type cannot block every pull
+ * request or let an edit pass.
+ */
+const BYTE_FILE =
+  /\.(?:json|jsonc|json5|jsonl|csv|tsv|txt|map|snap|lock|log|bak|orig|zip|gz)$/i;
+
+export function readsOnlyBytes(
+  file: string,
+  specifier: string,
+  { isUrl, rule }: Pick<ImportInfo, "isUrl" | "rule"> = {},
+): boolean {
+  if (isUrl || rule === "asset") return true;
+  const query = specifier.slice(withoutQuery(specifier).length);
+  const params = query.startsWith("?")
+    ? (query.slice(1).split("#")[0]?.split("&") ?? [])
+    : [];
+  if (params.some((part) => /^(?:worker|sharedworker)(?:=|$)/.test(part)))
+    return false;
+  return (
+    params.some((part) => part === "raw" || part === "url") ||
+    (ADDRESS_ASSET.test(file) &&
+      params.some((part) => part === "inline" || part === "no-inline"))
+  );
+}
+
+export function needsPackageFiles(file: string): boolean {
+  return (
+    !READABLE_SOURCE(file) && !ADDRESS_ASSET.test(file) && !BYTE_FILE.test(file)
+  );
+}
+
+/** A path inside a quoted string or an unquoted relative path. */
+const SOURCE_PATH =
+  /"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`|(?:^|[\s(<])((?:\.\.[/\\])+[^\s)>;,]+)/gm;
+const DEPENDENCY_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "optionalDependencies",
+  "peerDependencies",
+];
+
 export function createSourceFiles(
   {
     appDir,
@@ -297,6 +353,8 @@ export function createSourceFiles(
   const storybookFolder = join(paths.appDir, ".storybook");
   const cache = new Map<string, SourceFile>();
   let settings: Settings | null = null;
+  const foldersInCommit = new Map<string, Extract<Target, { kind: "built" }>>();
+  const announced = new Set<string>();
 
   const isInApp = (file: string) =>
     file.startsWith(root) && !file.includes(NODE_MODULES);
@@ -351,6 +409,10 @@ export function createSourceFiles(
   }
 
   /** An approval covers nothing in `.storybook`, so this is only for a commit. */
+  const isPreviewHtml = (file: string): boolean =>
+    dirname(file) === storybookFolder &&
+    /^preview-(?:head|body)\.html$/.test(basename(file));
+
   const isBesidePreviews = (file: string): boolean =>
     commit !== undefined &&
     isInside(storybookFolder, file) &&
@@ -394,7 +456,24 @@ export function createSourceFiles(
   }
 
   /** Each file is read once, so every item sees the same version of it. */
-  function openFiles({ repository, imports, ignored }: Settings): OpenFiles {
+  function openFiles({
+    repository,
+    imports,
+    ignored,
+  }: Settings): OpenFiles & { prepareFallback: () => Promise<void> } {
+    let inventory = commit;
+    let triedInventory = commit !== undefined;
+    const fallbackByFile = new Map<
+      string,
+      Extract<Target, { kind: "built" }>[]
+    >();
+    let workspace: Map<string, string[]> | undefined;
+    const manifests = new Map<string, Record<string, unknown>>();
+    const neighbors = new Map<string, readonly string[]>();
+    const fallbackFolders = commit
+      ? foldersInCommit
+      : new Map<string, Extract<Target, { kind: "built" }>>();
+
     const sources = new Map<string, SourceFile | null>();
     const found = new Map<string, string | null>();
     const outside = new Map<string, Target>();
@@ -1052,20 +1131,175 @@ export function createSourceFiles(
 
     /** Stands for a file that the package builds. */
     function builtIn({ name, folder }: { name: string; folder: string }) {
-      const known = built.get(folder);
+      return packageFiles(commit!, name, folder);
+    }
+
+    function packageFiles(index: CommitFiles, name: string, folder: string) {
+      const known = fallbackFolders.get(folder);
       if (known) return known;
-      const { files, outside } = commit!.listAll(folder);
-      const counted = withoutUnused(withoutApprovals(files));
+      const { files, outside } = index.listAll(folder);
+      const counted = withoutUnused(
+        index,
+        withoutApprovals(
+          files.filter(
+            (file) =>
+              index.isSource(file) && (commit || index.hiddenBy(file) === null),
+          ),
+        ),
+      );
       const target = asBuilt(name, counted, outside);
-      built.set(folder, target);
+      fallbackFolders.set(folder, target);
       return target;
+    }
+
+    function componentFiles(story: string): readonly string[] {
+      const folder = dirname(story);
+      let names = neighbors.get(folder);
+      if (!names) {
+        names = commit?.namesIn(folder) ?? listNames(folder);
+        neighbors.set(folder, names);
+      }
+      const selected = pickComponent(
+        names,
+        basename(story).replace(STORY_SUFFIX, ""),
+      );
+      return (
+        selected.kind === "none"
+          ? []
+          : selected.kind === "file"
+            ? [selected.name]
+            : selected.names
+      ).map((name) => join(folder, name));
+    }
+
+    function unreadableSource(
+      file: string,
+    ): Extract<Target, { kind: "built" }>[] {
+      // The gate already reads the declared assets in Storybook's preview HTML.
+      if (
+        !inventory?.isSource(file) ||
+        !needsPackageFiles(file) ||
+        isPreviewHtml(file)
+      )
+        return [];
+      const known = fallbackByFile.get(file);
+      if (known) return known;
+      const index = inventory;
+      let folder = dirname(file);
+      while (
+        folder !== index.root &&
+        !index.isFile(join(folder, "package.json"))
+      )
+        folder = dirname(folder);
+      const text = index.readText(file) ?? "";
+      const leaves = [...text.matchAll(SOURCE_PATH)].some(
+        ([, double, single, template, bare]) => {
+          const path = (double ?? single ?? template ?? bare ?? "").replaceAll(
+            "\\",
+            "/",
+          );
+          if (!/(?:^|\/)\.\.\//.test(path) && !path.startsWith("/"))
+            return false;
+          return !isInside(folder, resolvePath(dirname(file), path));
+        },
+      );
+      const root = leaves ? index.root : folder;
+      const packages = new Set([root]);
+      if (root !== index.root) {
+        workspace ??= workspaceFolders(index);
+        for (const dir of packages) {
+          for (const path of dependenciesOf(index, dir, workspace))
+            packages.add(path);
+        }
+      }
+      const targets = [...packages].map((dir) => {
+        const { name } = manifestOf(index, dir);
+        const label =
+          typeof name === "string"
+            ? name
+            : index.nameOf(dir) || "the repository";
+        return packageFiles(index, label, dir);
+      });
+      if (commit && !announced.has(file)) {
+        announced.add(file);
+        const scope =
+          root === index.root
+            ? "the repository"
+            : targets.map(({ package: name }) => name).join(", ");
+        onNote(
+          `${index.nameOf(file)} has imports that Design-Kit cannot read. The check counts the files of ${scope}.`,
+        );
+      }
+      fallbackByFile.set(file, targets);
+      return targets;
+    }
+
+    function manifestOf(
+      index: CommitFiles,
+      folder: string,
+    ): Record<string, unknown> {
+      let manifest = manifests.get(folder);
+      if (!manifest) {
+        const text = index.readText(join(folder, "package.json"));
+        try {
+          const parsed: unknown = text === undefined ? null : JSON.parse(text);
+          manifest = isRecord(parsed) ? parsed : {};
+        } catch {
+          manifest = {};
+        }
+        manifests.set(folder, manifest);
+      }
+      return manifest;
+    }
+
+    function workspaceFolders(index: CommitFiles): Map<string, string[]> {
+      const byName = new Map<string, string[]>();
+      for (const file of index.list(index.root)) {
+        if (basename(file) !== "package.json" || !index.isSource(file))
+          continue;
+        const dir = dirname(file);
+        const { name } = manifestOf(index, dir);
+        if (typeof name !== "string") continue;
+        const folders = byName.get(name) ?? [];
+        folders.push(dir);
+        byName.set(name, folders);
+      }
+      return byName;
+    }
+
+    function dependenciesOf(
+      index: CommitFiles,
+      folder: string,
+      byName: ReadonlyMap<string, readonly string[]>,
+    ): Set<string> {
+      const manifest = manifestOf(index, folder);
+      const found = new Set<string>();
+      for (const field of DEPENDENCY_FIELDS) {
+        const asked = manifest[field];
+        if (!isRecord(asked)) continue;
+        for (const [name, range] of Object.entries(asked)) {
+          if (typeof range !== "string") continue;
+          const path =
+            /^(?:file:|link:|portal:|workspace:)?(\.{1,2}[/\\].+)$/.exec(
+              range,
+            )?.[1];
+          if (path) {
+            const dir = resolvePath(folder, path);
+            if (index.isSource(dir) && index.isFile(join(dir, "package.json")))
+              found.add(dir);
+          }
+          const alias = /^workspace:((?:@[^/]+\/)?[^@]+)@/.exec(range)?.[1];
+          for (const dir of byName.get(alias ?? name) ?? []) found.add(dir);
+        }
+      }
+      return found;
     }
 
     function asBuilt(
       name: string,
       files: readonly string[],
       outside: readonly string[],
-    ): Target {
+    ): Extract<Target, { kind: "built" }> {
       const isQuiet = (file: string) => QUIET_FILE.test(toPosixPath(file));
       return {
         kind: "built",
@@ -1073,13 +1307,13 @@ export function createSourceFiles(
         files: files.filter((file) => !isQuiet(file)),
         quiet: files.filter(isQuiet),
         problems: outside.map((file) => ({
-          text: `${commit!.nameOf(file)} is a link that leads out of the repository`,
+          text: `${toPosixPath(relative(repository?.root ?? paths.appDir, file))} is a link that leads out of the repository`,
           isHidden: true,
         })),
       };
     }
 
-    function withoutUnused(all: string[]): string[] {
+    function withoutUnused(index: CommitFiles, all: string[]): string[] {
       /** Several folders can have a README. */
       const unused = new Map<string, string[]>();
       const counted = new Set(all);
@@ -1094,7 +1328,7 @@ export function createSourceFiles(
       if (unused.size === 0) return all;
       const named = new Set(
         [...counted].flatMap((file) => {
-          const text = commit!.readText(file) ?? "";
+          const text = index.readText(file) ?? "";
           const read =
             basename(file) === "package.json" ? withoutPublished(text) : text;
           return read.match(/[\w.-]+/g) ?? [];
@@ -1289,10 +1523,25 @@ export function createSourceFiles(
         return commit.isFile(path) ? follow(path) : describeMissing(path);
       return isFollowed(path) ? { kind: "file", file: path } : NO_TARGET;
     }
-    const opened: OpenFiles = {
-      ...{ load, withTypes, resolveAll, isFollowed },
+    const opened = {
+      ...{
+        load,
+        withTypes,
+        resolveAll,
+        isFollowed,
+        componentFiles,
+        unreadableSource,
+      },
+      async prepareFallback() {
+        if (triedInventory || !repository) return;
+        triedInventory = true;
+        inventory = await readCommitFiles({
+          root: repository.root,
+          installed: repository.root,
+        });
+      },
       resolvePath: resolveConfigPath,
-      writesTypes: (file) =>
+      writesTypes: (file: string) =>
         load(file)?.hasDecorators === true && settingsFor(file).writesMetadata,
     };
     return opened;
@@ -1309,7 +1558,18 @@ export function createSourceFiles(
         ? commit.list(storybookFolder).filter((file) => !isBesidePreviews(file))
         : listStorybookFiles(storybookFolder);
       const files = openFiles(current);
-      const found = new Set([...entries, paths.theme, ...storybook]);
+      const candidates = entries.flatMap((entry) => {
+        if (!STORY_SUFFIX.test(entry)) return [];
+        const all = files.componentFiles(entry);
+        return all.length > 1 ? all : all.filter(needsPackageFiles);
+      });
+      const found = new Set([
+        ...entries,
+        paths.theme,
+        ...storybook,
+        ...candidates,
+      ]);
+      const unreadable = new Set(candidates.filter(needsPackageFiles));
       const quiet = new Set<string>();
       const state = [current.stamp, String(finder.version())];
       let differs = false;
@@ -1329,11 +1589,11 @@ export function createSourceFiles(
           state.push(isType ? "type" : (inlineTypes ?? ""));
           if (inlineTypes !== undefined) differs = true;
           return files.resolveAll(text, file, isType, entry).map((target) => ({
-            ...{ target, isSearched, isType },
+            ...{ target, isSearched, isType, entry },
             isWhole: !names && !isSearched && !isType,
           }));
         });
-        for (const { target, isSearched, isType, isWhole } of targets) {
+        for (const { target, isSearched, isType, isWhole, entry } of targets) {
           if (isWhole && target.kind === "file")
             differs ||= files.load(target.file)?.exports.isIndex === true;
           if (isType && target.kind !== "package" && target.kind !== "none")
@@ -1349,7 +1609,15 @@ export function createSourceFiles(
               state.push(target.problem.text);
               break;
             case "file":
-              if (!isSearched) found.add(target.file);
+              if (!isSearched) {
+                found.add(target.file);
+                if (
+                  (!isType || !commit) &&
+                  needsPackageFiles(target.file) &&
+                  !readsOnlyBytes(target.file, entry.text, entry)
+                )
+                  unreadable.add(target.file);
+              }
               state.push(target.file, pathInHash(target.file));
               break;
             case "missing":
@@ -1369,6 +1637,14 @@ export function createSourceFiles(
           await nextTurn();
           turn = performance.now();
         }
+      }
+      if (!commit && unreadable.size > 0) {
+        await files.prepareFallback();
+        for (const file of unreadable)
+          for (const target of files.unreadableSource(file)) {
+            for (const entry of target.files) quiet.add(entry);
+            for (const entry of target.quiet) quiet.add(entry);
+          }
       }
       for (const file of quiet) state.push(file, files.load(file)?.stamp ?? "");
       // A commit has no ignored files. Git's index says what is in it.
@@ -1488,7 +1764,7 @@ function parse(
   // An image or a font names nothing.
   const text = content.includes(0) ? null : content.toString("utf8");
   const isScript = SCRIPT_FILE.test(file);
-  const isStyle = STYLE_FILE.test(file);
+  const isStyle = CSS_FILE.test(file);
   const isComponent = COMPONENT_FILE.test(file);
   let imports: ModuleSpecifier[] = [];
   let problems: Problem[] = [];
