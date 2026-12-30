@@ -31,7 +31,6 @@ import {
   BUNDLE_ORIGIN_VARIABLE,
   isPageOrigin,
   OWN_ORIGIN,
-  RESTART_EXIT_CODE,
   REVIEW_CACHE,
   REVIEW_FORCE_PACKAGES,
   REVIEW_ORIGIN_VARIABLE,
@@ -240,10 +239,9 @@ export function experimental_devServer(
   let files: PreviewFiles | null = null;
   following.then(
     (found) => (files = found.files),
-    (error: unknown) => {
-      console.error("The previews of design-kit review do not work.", error);
-      process.exit(1);
-    },
+    // `EDITS_PATH` gives this error to `design-kit review`, which then stops.
+    (error: unknown) =>
+      console.error("The previews of design-kit review do not work.", error),
   );
   const token = process.env[REVIEW_TOKEN_VARIABLE];
   app.use((request, response, next) => {
@@ -339,11 +337,12 @@ async function followEdits(
                 }),
               ),
             );
-      console.log(`Storybook starts again. ${reason}`);
+      // The addon never ends Storybook. Without `design-kit review`, nobody
+      // would start it again.
+      console.log(`Storybook has to start again. ${reason}`);
       console.log(
         `Design-Kit restart: ${JSON.stringify({ kind: because, file: file ?? null, state })}`,
       );
-      process.exit(RESTART_EXIT_CODE);
     },
   });
   adapter.onFileChange(({ kind, path }) => {

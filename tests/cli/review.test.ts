@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -197,6 +198,11 @@ process.exit(1);
 const { appendFileSync, readFileSync } = require("node:fs");
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 appendFileSync("starts.txt", port + "\\n");
+/** As the addon does. It asks, and Storybook goes on. */
+const ask = (file = "a.ts", state = String(Math.random())) => {
+  console.log("Storybook has to start again. " + file + " changed.");
+  console.log("Design-Kit restart: " + JSON.stringify({ kind: "file", file, state }));
+};
 const start = readFileSync("starts.txt", "utf8").trim().split("\\n").length;
 ${before}
 require("node:http").createServer((request, response) => {
@@ -230,8 +236,9 @@ require("node:http").createServer((request, response) => {
     writeProject();
     writeStorybook(
       runs(`setTimeout(() => {
+        if (start < 3) return ask();
         console.error("End of " + start);
-        process.exit(start < 3 ? 86 : 1);
+        process.exit(1);
       }, 500);`),
     );
     expect(await review()).toMatchObject(stopped("End of 3"));
@@ -249,11 +256,49 @@ require("node:http").createServer((request, response) => {
     expect(await review()).toMatchObject(stopped("It crashed."));
     expect(starts()).toHaveLength(1);
   }, 20_000);
+  it("ends the old Storybook before it starts the next one", async () => {
+    writeProject();
+    writeStorybook(
+      runs(
+        `setTimeout(() => {
+          if (start === 1) return ask();
+          console.error("End of " + start);
+          process.exit(1);
+        }, 500);`,
+        `appendFileSync("pids.txt", process.pid + "\\n");
+if (start === 2) {
+  const [old] = readFileSync("pids.txt", "utf8").split("\\n");
+  try { process.kill(Number(old), 0); appendFileSync("alive.txt", old); } catch {}
+}`,
+      ),
+    );
+    expect(await review()).toMatchObject(stopped("End of 2"));
+    expect(existsSync(join(app, "alive.txt"))).toBe(false);
+  }, 20_000);
+  it("says why the previews do not work after a restart", async () => {
+    writeProject();
+    writeStorybook(
+      runs(
+        "if (start === 1) setTimeout(ask, 500);",
+        `if (start === 2) {
+  require("node:http").createServer((request, response) => {
+    response.setHeader("x-design-kit-token", process.env.DESIGN_KIT_REVIEW_TOKEN ?? "");
+    response.statusCode = request.url === "/index.json" ? 200 : 500;
+    response.end('{"error":"The builder has no adapter."}');
+  }).listen(port, "127.0.0.1");
+  return;
+}`,
+      ),
+    );
+    expect(await review()).toMatchObject(
+      stopped("The builder has no adapter."),
+    );
+  }, 20_000);
   it("ends when Storybook does not come back", async () => {
     writeProject();
     writeStorybook(
       runs(
-        "setTimeout(() => process.exit(86), 500);",
+        "setTimeout(ask, 500);",
         'if (start === 2) { console.error("The config is broken."); process.exit(1); }',
       ),
     );
@@ -265,10 +310,11 @@ require("node:http").createServer((request, response) => {
     writeStorybook(
       runs(
         `setTimeout(() => {
+          if (start === 1) return ask();
           console.error("End of " + start);
-          process.exit(start === 1 ? 86 : 1);
+          process.exit(1);
         }, 500);`,
-        "if (start === 2) process.exit(86);",
+        "if (start === 2) { ask(); setInterval(() => {}, 1000); return; }",
       ),
     );
     expect(await review()).toMatchObject(stopped("End of 3"));
@@ -276,15 +322,10 @@ require("node:http").createServer((request, response) => {
   }, 20_000);
   it("stops after four identical restart requests even before Storybook answers", async () => {
     writeProject();
-    const restart = `
-      console.error("Storybook starts again. package.json changed.");
-      console.error('Design-Kit restart: {"kind":"file","file":"package.json","state":"same"}');
-      process.exit(86);
-    `;
     writeStorybook(
       runs(
-        `setTimeout(() => { ${restart} }, 500);`,
-        `if (start > 1) { ${restart} }`,
+        'setTimeout(() => ask("package.json", "same"), 500);',
+        'if (start > 1) { ask("package.json", "same"); setInterval(() => {}, 1000); return; }',
       ),
     );
     expect(await review()).toMatchObject(stopped("4 times in a row"));
@@ -294,7 +335,7 @@ require("node:http").createServer((request, response) => {
     writeProject();
     writeStorybook(
       runs(
-        "setTimeout(() => process.exit(86), 500);",
+        "setTimeout(ask, 500);",
         "if (start === 2) { setInterval(() => {}, 1000); return; }",
       ),
     );

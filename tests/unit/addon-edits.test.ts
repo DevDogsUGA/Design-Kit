@@ -177,6 +177,22 @@ async function start({
 }
 
 describe("configuration and linked stylesheets", () => {
+  it("tells open pages about edits while Storybook waits for its restart", async () => {
+    const app = await start({
+      initial: { "package.json": '{"imports":{"#card":"./src/old.js"}}' },
+    });
+    await app.open();
+    app.write("package.json", '{"imports":{"#card":"./src/new.js"}}');
+    expect(await app.editsOpen()).toBeNull();
+    const before = app.told.length;
+    app.write("src/other.js", "export const next = 1;");
+    app.see("change", "src/other.js");
+    expect(app.told.slice(before)).toEqual([
+      { page: expect.any(Number), urls: ["/src/other.js"] },
+    ]);
+    expect(app.restarts).toHaveLength(1);
+  });
+
   it("restarts for an import map edit before the first preview opens", async () => {
     const app = await start({
       initial: { "package.json": '{"imports":{"#card":"./src/old.js"}}' },

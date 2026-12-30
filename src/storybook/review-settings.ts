@@ -28,11 +28,6 @@ export const OWN_ORIGIN = "own";
 export const REVIEW_ADDON = "@devdogsuga/design-kit/storybook/preset";
 /** How long the addon waits for the builder before restarting Storybook. */
 export const WATCHER_WAIT_MS = 12_000;
-/**
- * The addon ends Storybook with this code when it has to start again. No program
- * that Storybook starts uses it.
- */
-export const RESTART_EXIT_CODE = 86;
 /** The name of the `meta` tag in the preview page of a bundle. */
 export const BUNDLE_META = "design-kit-bundle";
 

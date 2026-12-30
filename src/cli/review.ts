@@ -29,7 +29,7 @@ import {
   startWebhook,
   type Webhook,
 } from "../review/webhook";
-import { RESTART_EXIT_CODE, REVIEW_ADDON } from "../storybook/review-settings";
+import { REVIEW_ADDON } from "../storybook/review-settings";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 
@@ -144,27 +144,31 @@ export async function runReview(
     else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
     const restarts = createRestartGuard();
-    async function restart(output: string): Promise<boolean> {
+    /** The addon asked for it. Only this command ends Storybook for a restart. */
+    async function restart(
+      output: string,
+      stopOld: () => Promise<void> = async () => {},
+    ): Promise<boolean> {
       const reason = restartReasonIn(output);
       const { cause, state } = restartDetailsIn(output);
       const loopError = restarts.record(
         reason,
         state ?? restartStateOf(options.cwd, reason),
       );
-      if (loopError !== null)
-        throw new StorybookError(loopError, RESTART_EXIT_CODE);
+      if (loopError !== null) throw new StorybookError(loopError, "loop");
+      // The server has to know it first, so a question waits for the next start.
       const taken = server.restartStorybook(cause);
       console.error(
         reason
           ? `Storybook starts again. ${reason}`
           : "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
       );
+      await Promise.all([taken, stopOld()]);
       const delay = restarts.delayMs();
       if (delay > 0)
         await sleep(delay, undefined, { signal: stopping.signal }).catch(
           () => {},
         );
-      await taken;
       return cause.kind === "package";
     }
     const start = async (port?: number, forcePackages = false) => {
@@ -183,7 +187,7 @@ export async function runReview(
           if (
             stopping.signal.aborted ||
             !(error instanceof StorybookError) ||
-            error.exitCode !== RESTART_EXIT_CODE
+            error.reason !== "asked"
           )
             throw error;
           forcePackages = (await restart(error.message)) || forcePackages;
@@ -191,20 +195,12 @@ export async function runReview(
       }
       throw stopping.signal.reason;
     };
-    storybook = await start();
-    let addon = await checkReviewAddon(storybook, stopping.signal);
-    while (
-      addon.kind === "failed" &&
-      storybook.exitCode() === RESTART_EXIT_CODE
-    ) {
-      const port = Number(new URL(storybook.origin).port);
-      const output = await storybook.exited;
-      storybook = null;
-      const forcePackages = await restart(output);
-      storybook = await start(port, forcePackages);
-      addon = await checkReviewAddon(storybook, stopping.signal);
-    }
-    if (addon.kind !== "ready") {
+    /** Null when the previews work. */
+    const refuseBroken = async (
+      running: RunningStorybook,
+    ): Promise<CommandResult | null> => {
+      const addon = await checkReviewAddon(running, stopping.signal);
+      if (addon.kind === "ready") return null;
       if (stopping.signal.aborted) return result;
       if (addon.kind === "failed")
         return refuse(
@@ -219,35 +215,48 @@ export async function runReview(
         ),
         fix: `Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
       });
-    }
+    };
+    storybook = await start();
+    const broken = await refuseBroken(storybook);
+    if (broken) return broken;
     server.setStorybook(storybook.origin);
     hasStartedStorybook = true;
     console.error(`\nReview studio: ${server.url}\nPress Ctrl+C to stop it.\n`);
     if (options.open && isInteractive(options)) openBrowser(server.url);
 
-    const stopped = new Promise<null>((resolve) => {
-      if (stopping.signal.aborted) resolve(null);
-      stopping.signal.addEventListener("abort", () => resolve(null));
+    type End =
+      { kind: "asked" | "exited"; output: string } | { kind: "stopped" };
+    const stopped = new Promise<End>((resolve) => {
+      const tell = () => resolve({ kind: "stopped" });
+      if (stopping.signal.aborted) tell();
+      stopping.signal.addEventListener("abort", tell);
     });
     for (;;) {
-      const output = await Promise.race([storybook.exited, stopped]);
+      const old: RunningStorybook = storybook;
+      const end = await Promise.race<End>([
+        old.asked.then((output) => ({ kind: "asked", output })),
+        old.exited.then((output) => ({ kind: "exited", output })),
+        stopped,
+      ]);
       // Ctrl+C can reach Storybook first.
-      if (output === null || stopping.signal.aborted) return result;
-      const { origin } = storybook;
-      const isRestart = storybook.exitCode() === RESTART_EXIT_CODE;
-      storybook = null;
-      if (!isRestart)
+      if (end.kind === "stopped" || stopping.signal.aborted) return result;
+      if (end.kind === "exited") {
+        storybook = null;
         return refuse(
           result,
           3,
           errorDiagnostic(
             "review.storybook-stopped",
-            `Storybook stopped.\n${output}`,
+            `Storybook stopped.\n${end.output}`,
           ),
         );
-      const forcePackages = await restart(output);
+      }
+      const forcePackages = await restart(end.output, old.stop);
+      storybook = null;
       if (stopping.signal.aborted) return result;
-      storybook = await start(Number(new URL(origin).port), forcePackages);
+      storybook = await start(Number(new URL(old.origin).port), forcePackages);
+      const brokenNow = await refuseBroken(storybook);
+      if (brokenNow) return brokenNow;
       server.setStorybook(storybook.origin);
       console.error("Storybook runs again.");
     }
@@ -258,7 +267,7 @@ export async function runReview(
       result,
       3,
       errorDiagnostic(
-        hasStartedStorybook || error.exitCode === RESTART_EXIT_CODE
+        hasStartedStorybook || error.reason === "loop"
           ? "review.storybook-stopped"
           : "review.storybook-failed",
         error.message,

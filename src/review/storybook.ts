@@ -24,8 +24,8 @@ export class StorybookError extends Error {
 
   constructor(
     message: string,
-    /** Null when Storybook did not end by itself. */
-    readonly exitCode: number | null,
+    /** "asked" when the addon asked for a restart before Storybook was ready. */
+    readonly reason: "failed" | "asked" | "loop",
   ) {
     super(message);
   }
@@ -40,9 +40,15 @@ const SOON_MS = 30_000;
 
 /** Reads the last restart reason printed by the Storybook addon. */
 export function restartReasonIn(output: string): string {
-  const matches = [...output.matchAll(/^Storybook starts again\.\s*(.*)$/gm)];
+  const matches = [
+    ...output.matchAll(/^Storybook has to start again\.\s*(.*)$/gm),
+  ];
   return matches.at(-1)?.[1]?.trim() ?? "";
 }
+
+/** The addon writes this line. It must be complete before anybody reads it. */
+const asksForRestart = (output: string): boolean =>
+  /^Design-Kit restart: .+\r?\n/m.test(output);
 
 /** Reads the kind of restart and the path the addon could identify. */
 export function restartDetailsIn(output: string): {
@@ -198,6 +204,7 @@ export async function startStorybook({
       // `design-kit review` can report `review.addon-missing`.
       return output().includes(`http://127.0.0.1:${port}`);
     },
-    fail: (message, exitCode) => new StorybookError(message, exitCode),
+    asksIn: asksForRestart,
+    fail: (message, reason) => new StorybookError(message, reason),
   });
 }

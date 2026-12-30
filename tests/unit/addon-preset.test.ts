@@ -29,6 +29,7 @@ import {
 import {
   isPageOrigin,
   REVIEW_ADDON,
+  REVIEW_PROOF_PATH,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
@@ -38,6 +39,9 @@ import {
   createStorybookViteConfig,
 } from "../../src/storybook/index";
 
+type Handler = Parameters<
+  Parameters<typeof experimental_devServer>[0]["use"]
+>[0];
 const HEAD = "<script>before()</script>";
 const REVIEW = "http://127.0.0.1:4400";
 
@@ -452,7 +456,7 @@ export function changeDetectionAdapter() {
       rmSync(root, { recursive: true, force: true });
     }
   });
-  it("leaves the metadata in the folder the app set when a package restart begins", async () => {
+  it("asks for a restart after a package changed, and goes on", async () => {
     const appDir = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-dep-")));
     const write = (name: string, text: string) => {
       mkdirSync(dirname(join(appDir, name)), { recursive: true });
@@ -488,14 +492,36 @@ export function changeDetectionAdapter() {
         { root: appDir, configFile: false, ...config, cacheDir },
         "serve",
       );
+      let handler: Handler | null = null;
       experimental_devServer(
-        { use: () => {} },
+        { use: (own) => (handler = own) },
         { port: 1, presets: { apply: async () => ({ builder }) } },
       );
+      const read = async (url: string): Promise<unknown> => {
+        const body = new Promise<string>((end) =>
+          handler?.(
+            { url, headers: {} },
+            { statusCode: 0, setHeader() {}, end },
+            () => end("null"),
+          ),
+        );
+        return JSON.parse(await body);
+      };
       await previewHead("");
       expect(existsSync(own)).toBe(true);
+      expect(await read(REVIEW_PROOF_PATH)).toEqual({ ok: true, page: 0 });
       install("2.0.0");
-      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(86), 8000);
+      const asked = () =>
+        log.mock.calls
+          .flat()
+          .filter((line) =>
+            /^Design-Kit restart: .*"kind":"package"/.test(line),
+          );
+      await vi.waitFor(() => expect(asked()).not.toEqual([]), 8000);
+      // Only the review server ends Storybook. Until then nothing counts.
+      expect(exit).not.toHaveBeenCalled();
+      expect(await read(REVIEW_PROOF_PATH)).toMatchObject({ ok: false });
+      expect(await previewHead("")).toContain(PAGE_ATTRIBUTE);
       expect(existsSync(own)).toBe(true);
     } finally {
       Object.defineProperty(process, "exit", {

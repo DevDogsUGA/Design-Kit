@@ -50,8 +50,9 @@ export interface EditsOptions {
   ask: (address: string, signal: AbortSignal) => Promise<BuilderAnswer>;
   tell: (edit: Edit) => void;
   /**
-   * Starts Storybook again. It may still return. After a package changed, the
-   * copy that the builder prepared of it must not be used again.
+   * Asks the review server to start Storybook again. Storybook goes on until
+   * then, and nothing from its previews counts. After a package changed, the copy
+   * that the builder prepared of it must not be used again.
    */
   restart: (
     reason: string,
@@ -412,7 +413,12 @@ export function createEdits({
 
   function report(event: FileEvent, path: string) {
     const file = pathOf(path);
-    if (isRestarting || file.includes("/node_modules/")) return;
+    if (file.includes("/node_modules/")) return;
+    if (isRestarting) {
+      // An open page still gets the hot update, until the restart comes.
+      if (event !== "add" || files.match(file).length > 0) announce(file);
+      return;
+    }
     if (settings.has(file)) {
       restartFor(`${fromRoot(root, file)} changed.`, "file", file);
       return;

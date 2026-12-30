@@ -146,7 +146,7 @@ describe("the restart loop guard", () => {
   it("extracts the last restart reason from Storybook output", () => {
     expect(
       restartReasonIn(
-        "line 1\nStorybook starts again. The watcher did not see src/a.ts.\n",
+        "line 1\nStorybook has to start again. The watcher did not see src/a.ts.\n",
       ),
     ).toBe("The watcher did not see src/a.ts.");
     expect(restartReasonIn("no restart message")).toBe("");
