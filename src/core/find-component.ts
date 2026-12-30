@@ -62,6 +62,22 @@ export function pickComponent(
   return { kind: "none" };
 }
 
+/** The longest component name that owns a file in the same folder. */
+export function componentStemOf(
+  names: readonly string[],
+  file: string,
+): string | null {
+  for (
+    let dot = file.lastIndexOf(".");
+    dot > 0;
+    dot = file.lastIndexOf(".", dot - 1)
+  ) {
+    const stem = file.slice(0, dot);
+    if (pickComponent(names, stem).kind !== "none") return stem;
+  }
+  return null;
+}
+
 /** `pickComponent` for a folder on the disk. */
 export function findComponent(folder: string, stem: string): FoundComponent {
   return pickComponent(listNames(folder), stem);

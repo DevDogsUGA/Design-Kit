@@ -251,6 +251,44 @@ describe("a component of another type than .tsx", () => {
     expect(read("src/ui/card.vue")).toBe(files.vue!("../lib/size"));
   });
 
+  it("leaves a separate dotted component and its story in the draft folder", async () => {
+    write(`${DRAFT}/card.vue`, "<template><p /></template>\n");
+    write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card.vue"));
+    write(`${DRAFT}/card.compact.vue`, "<template><i /></template>\n");
+    write(`${DRAFT}/card.compact.stories.ts`, PLAIN_STORY("card.compact.vue"));
+    for (const name of ["card.module.css", "card.test.ts"])
+      write(`${DRAFT}/${name}`, "");
+    expect((await promote("card")).ok).toBe(true);
+    expect(read(`${DRAFT}/card.compact.stories.ts`)).toBe(
+      PLAIN_STORY("card.compact.vue"),
+    );
+    expect(exists(`${DRAFT}/card.compact.vue`)).toBe(true);
+    expect(exists(`${UI}/card.compact.vue`)).toBe(false);
+    expect(exists(`${UI}/card.compact.stories.ts`)).toBe(false);
+    expect(read(`${UI}/card.stories.ts`)).toContain('"agreed"');
+    for (const name of ["card.module.css", "card.test.ts"])
+      expect(exists(`${UI}/${name}`)).toBe(true);
+  });
+
+  it.each(["vue", "svelte"])(
+    "uses Sass resolution inside a .%s component",
+    async (type) => {
+      configure("src/ui", "~/ui");
+      write("src/lib/size.ts", "export const size = 1;\n");
+      const style =
+        '<style lang="scss">@use "./card.tokens" as tokens; p { color: tokens.$ink }</style>\n';
+      write(`${DRAFT}/card.${type}`, files[type]!("../../lib/size") + style);
+      write(`${DRAFT}/card.stories.ts`, PLAIN_STORY(`card.${type}`));
+      write(`${DRAFT}/card.tokens.scss`, "$ink: red;\n");
+
+      expect((await promote("card")).ok).toBe(true);
+      expect(read(`src/ui/card.${type}`)).toBe(
+        files[type]!("../lib/size") + style,
+      );
+      expect(read("src/ui/card.tokens.scss")).toBe("$ink: red;\n");
+    },
+  );
+
   it("stops when a .vue file imports another draft", async () => {
     write(`${DRAFT}/card.vue`, files.vue!("./badge.vue"));
     write(`${DRAFT}/card.stories.ts`, PLAIN_STORY("card.vue"));

@@ -27,9 +27,11 @@ import type {
 import { joinShortArrays, validateDesignKitConfig } from "../core/config";
 import {
   componentPath,
+  componentStemOf,
   findComponent,
   findStories,
   isPlainFile,
+  listNames,
   LOADED_STORY,
   storyNameFor,
 } from "../core/find-component";
@@ -711,17 +713,17 @@ function draftImports(
 /** The draft component that a file belongs to, or null for a shared file. */
 function componentOf(file: string, paths: ResolvedProjectPaths): string | null {
   if (dirname(file) !== paths.draft) return null;
-  const name = basename(file).split(".", 1)[0]!;
-  return existsSync(draftFile(paths, name)) ? name : null;
+  return componentStemOf(listNames(paths.draft), basename(file));
 }
 
 function siblingFiles(folder: string, name: string): string[] {
-  return readdirSync(folder, { withFileTypes: true })
+  const names = listNames(folder);
+  return names
     .filter(
-      (entry) => !entry.isDirectory() && entry.name.startsWith(`${name}.`),
+      (file) =>
+        file.startsWith(`${name}.`) && componentStemOf(names, file) === name,
     )
-    .map((entry) => join(folder, entry.name))
-    .sort();
+    .map((file) => join(folder, file));
 }
 
 function draftFile(paths: ResolvedProjectPaths, name: string): string {
@@ -1120,10 +1122,14 @@ function createImportRewriter(
     ]),
   );
 
-  const nextSpecifier = (text: string, from: string, to: string): string => {
+  const nextSpecifier = (
+    { text, loader }: ModuleSpecifier,
+    from: string,
+    to: string,
+  ): string => {
     const path = withoutQuery(text);
     const query = text.slice(path.length);
-    const isBeside = besideStyle(path, from) !== null;
+    const isBeside = besideStyle(path, from, undefined, loader) !== null;
     const at = (folder: string) =>
       isBeside ? join(folder, path) : imports.resolve(path, folder);
     const target = at(dirname(from));
@@ -1151,13 +1157,14 @@ function createImportRewriter(
    * only the file shows whether it moves. The new path leaves out the same.
    */
   const nextInSheet = (
-    { text, rule }: ModuleSpecifier,
+    specifier: ModuleSpecifier,
     from: string,
     to: string,
   ): string => {
+    const { text } = specifier;
     const path = withoutQuery(text);
     // Without Vite, Sass can find a file where Vite finds none.
-    const places = loadersOf(from, { rule }).map((loader) => {
+    const places = loadersOf(from, specifier).map((loader) => {
       const beside = besideStyle(path, from, undefined, loader);
       const target = beside ?? imports.resolve(path, dirname(from));
       return { beside, target, file: target && findLoadedFile(target, loader) };
@@ -1182,16 +1189,19 @@ function createImportRewriter(
   };
 
   return (content, from, to) => {
-    const isSheet = SHEET_FILE.test(from);
     // A tsconfig alias may have any name, so the text alone does not show
     // whether a file imports a promoted component.
     const edits: TextEdit[] = fileSpecifiers(content, from).flatMap(
       (specifier) => {
         const { text, start, end, isUnclear, rule } = specifier;
         if (isUnclear || rule === "guess") return [];
-        const next = isSheet
+        const usesSheetLoader =
+          specifier.loader === "sass" ||
+          specifier.loader === "less" ||
+          (specifier.loader === undefined && SHEET_FILE.test(from));
+        const next = usesSheetLoader
           ? nextInSheet(specifier, from, to)
-          : nextSpecifier(text, from, to);
+          : nextSpecifier(specifier, from, to);
         if (next === text) return [];
         const isPlain = content.slice(start, end) === text;
         return [{ start, end, text: isPlain ? next : encodePath(next) }];
