@@ -25,6 +25,14 @@
       "types": "./dist/storybook.d.ts",
       "default": "./dist/storybook.js"
     },
+    "./storybook/blocks": {
+      "types": "./dist/storybook-blocks.d.ts",
+      "default": "./dist/storybook-blocks.js"
+    },
+    "./storybook/base": {
+      "types": "./dist/storybook-base.d.ts",
+      "default": "./dist/storybook-base.js"
+    },
     "./storybook/next-link": {
       "types": "./dist/storybook-next-link.d.ts",
       "default": "./dist/storybook-next-link.js"

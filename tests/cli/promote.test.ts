@@ -632,6 +632,29 @@ describe("preconditions", () => {
     expect(runCommand).not.toHaveBeenCalled();
   });
 
+  it("runs only ESLint when Storybook does not build with Vite", async () => {
+    draft("button");
+    rmSync(join(dir, "vitest.config.ts"));
+    write(
+      ".storybook/main.ts",
+      'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/react-webpack5" });\n',
+    );
+    const runCommand = vi.fn<RunCommand>(() => OK);
+    const result = await promote("button", {}, { runCommand });
+    expect(result.ok).toBe(true);
+    expect(exists(`${UI}/button.tsx`)).toBe(true);
+    const commands = runCommand.mock.calls.map(([, args]) => args.join(" "));
+    expect(commands.some((line) => line.includes("eslint"))).toBe(true);
+    expect(commands.some((line) => line.includes("storybook"))).toBe(false);
+    expect(result.diagnostics).toEqual([
+      expect.objectContaining({
+        id: "promote.no-story-tests",
+        severity: "warning",
+        message: expect.stringContaining("@storybook/react-webpack5"),
+      }),
+    ]);
+  });
+
   it.each([
     [
       ".storybook/main.ts",
@@ -644,6 +667,14 @@ describe("preconditions", () => {
     [
       ".storybook/main.ts",
       'import { createStorybookMain } from "@devdogsuga/design-kit/storybook";\nexport default { ...createStorybookMain({ hasDarkMode: true }), viteFinal: (config) => config };\n',
+    ],
+    [
+      ".storybook/main.ts",
+      'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/vue3-vite" });\n',
+    ],
+    [
+      ".storybook/main.ts",
+      'import * as kit from "@devdogsuga/design-kit/storybook/base";\nexport default { ...kit.createStorybookMain({ framework: { name: "@storybook/html-vite" } }), staticDirs: [] };\n',
     ],
     [
       ".storybook/main.ts",

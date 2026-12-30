@@ -384,7 +384,7 @@ function checkStorybookFiles(
       id: "storybook.badges",
       severity: "warning",
       message:
-        "The Storybook sidebar shows no status badges. Call registerTagBadges() from @devdogsuga/design-kit/storybook.",
+        "The Storybook sidebar shows no status badges. Call registerTagBadges() from @devdogsuga/design-kit/storybook, or from @devdogsuga/design-kit/storybook/base in an app without React.",
       file: manager ?? ".storybook/manager.ts",
     });
   }
@@ -2215,9 +2215,22 @@ function renderPreview(
 ): string {
   const theme = relativeImport(".storybook", paths.theme);
   if (hasThemeSwitcher(colorSchemes)) {
+    const template = readTemplate("storybook/preview.ts");
     return renderSwitcher(
       replaceOnce(
-        withEntry(framework, readTemplate("storybook/preview.ts")),
+        // Storybook itself adds the preview part of an addon that main.ts lists.
+        // Only the preview for React needs it as an option.
+        framework === null
+          ? template
+          : replaceOnce(
+              replaceOnce(
+                withEntry(framework, template),
+                "import addonThemes, {",
+                "import {",
+              ),
+              "  addons: [addonThemes()],\n",
+              "",
+            ),
         STORYBOOK_THEME_IMPORT,
         theme,
       ),

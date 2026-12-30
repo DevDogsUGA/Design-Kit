@@ -78,6 +78,10 @@ import {
   withoutScriptExtension,
 } from "../core/stories";
 import {
+  findStorybookFramework,
+  storybookUsesVite,
+} from "../core/storybook-framework";
+import {
   findVitestConfig,
   registersStoryProject,
   registersVitestAddon,
@@ -366,6 +370,13 @@ async function promoteLocked(
         paths,
         deps,
       );
+      const framework = findStorybookWithoutVite(paths.appDir);
+      if (framework !== null)
+        result.diagnostics.push({
+          id: "promote.no-story-tests",
+          severity: "warning",
+          message: `No story test ran on the promoted files. Storybook uses ${framework}, which does not build with Vite, and @storybook/addon-vitest needs Vite. Look at the stories in Storybook before you open the pull request.`,
+        });
     } else {
       result.diagnostics.push({
         id: "promote.checks-skipped",
@@ -730,12 +741,26 @@ function describeTaken(paths: ResolvedProjectPaths, name: string): string[] {
 }
 
 /**
+ * The framework of a Storybook that does not build with Vite. The Vitest addon
+ * cannot run its stories.
+ */
+function findStorybookWithoutVite(appDir: string): string | null {
+  const framework = findStorybookFramework(appDir);
+  return framework === null || storybookUsesVite(appDir, framework)
+    ? null
+    : framework;
+}
+
+/**
  * `storybook tools test run` needs the addon in .storybook/main.* and its
  * project in a Vitest config. Returns an error for the part that is missing.
+ * A Storybook that does not build with Vite has no story tests, so nothing is
+ * missing there.
  */
 export function findMissingTestSetup(
   paths: ResolvedProjectPaths,
 ): Diagnostic | null {
+  if (findStorybookWithoutVite(paths.appDir) !== null) return null;
   const storybook = join(paths.appDir, ".storybook");
   if (
     !existsSync(storybook) ||
@@ -1257,7 +1282,10 @@ export function hasStaleModule({
   return STALE_MODULE.test(stripVTControlCharacters(`${stdout}\n${stderr}`));
 }
 
-/** Runs ESLint and the story tests on the files in the `ui` folder. */
+/**
+ * Runs ESLint and the story tests on the files in the `ui` folder. A Storybook
+ * without Vite has only the first of the two.
+ */
 async function runChecks(
   promoted: readonly string[],
   paths: ResolvedProjectPaths,
@@ -1267,6 +1295,7 @@ async function runChecks(
   const log = deps.log ?? ((message: string) => console.error(message));
   const [command, ...prefix] = findRunner(paths.appDir);
   const files = promoted.map((file) => displayPath(paths, file));
+  const hasStoryTests = findStorybookWithoutVite(paths.appDir) === null;
   for (const [step, label, canRetry, args] of [
     [
       "eslint",
@@ -1288,6 +1317,7 @@ async function runChecks(
       ],
     ],
   ] as const) {
+    if (step === "story-tests" && !hasStoryTests) continue;
     const line = [command, ...prefix, ...args].join(" ");
     const start = () =>
       run(command, [...prefix, ...args], { cwd: paths.appDir });

@@ -438,6 +438,11 @@ describe("Storybook", () => {
     expect((await doctor()).diagnostics).toEqual([]);
     write(".storybook/main.ts", "export default createStorybookMain();\n");
     expect((await doctor()).diagnostics).toEqual([]);
+    write(
+      ".storybook/main.ts",
+      'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/react-vite" });\n',
+    );
+    expect((await doctor()).diagnostics).toEqual([]);
   });
 
   it("warns when the story tests do not read a CSS option of Vite", async () => {

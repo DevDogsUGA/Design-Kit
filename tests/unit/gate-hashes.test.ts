@@ -3557,6 +3557,31 @@ describe("the stories in Storybook's config", () => {
     expect(notes).toEqual([]);
   });
 
+  it.each([
+    'createStorybookMain({ framework: "@storybook/vue3-vite" })',
+    'createStorybookMain({ framework: { name: "@storybook/vue3-vite", options: {} } })',
+  ])("are the usual ones for %s of /storybook/base", async (call) => {
+    const { notes, paths } = await notesOf(
+      main(
+        `import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default ${call};\n`,
+      ),
+    );
+    expect(paths.sort()).toEqual([...today].sort());
+    expect(notes).toEqual([]);
+  });
+
+  it("can be in the options of /storybook/base", async () => {
+    const { notes, paths } = await notesOf(
+      main(
+        'import { createStorybookMain } from "@devdogsuga/design-kit/storybook/base";\nexport default createStorybookMain({ framework: "@storybook/vue3-vite", stories: ["../docs"] });\n',
+      ),
+    );
+    expect(paths.filter((path) => path.endsWith(".mdx"))).toEqual([
+      "apps/web/docs/start/Intro.mdx",
+    ]);
+    expect(notes).toEqual([]);
+  });
+
   it("can have a type that nobody can read here", async () => {
     const { items } = await review({
       files: {

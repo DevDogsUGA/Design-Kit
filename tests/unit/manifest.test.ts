@@ -1,9 +1,12 @@
+import { spawnSync } from "node:child_process";
 import {
   cpSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -43,6 +46,8 @@ describe("package.json", () => {
       "./eslint",
       "./vitest",
       "./storybook",
+      "./storybook/blocks",
+      "./storybook/base",
       "./storybook/next-link",
       "./storybook/next-navigation",
       "./storybook/preset",
@@ -213,6 +218,58 @@ describe("the built types", () => {
       );
     expect(imported.length).toBeGreaterThan(0);
     expect(imported.filter(({ wants, gets }) => wants !== gets)).toEqual([]);
+  });
+});
+
+describe("the built /storybook/base entry", () => {
+  it("loads in an app without React and without a framework of Storybook", () => {
+    const app = mkdtempSync(join(tmpdir(), "design-kit-no-react-"));
+    try {
+      const root = join(import.meta.dirname, "../..");
+      const modules = join(app, "node_modules");
+      const kit = join(modules, "@devdogsuga/design-kit");
+      cpSync(join(root, "dist"), join(kit, "dist"), { recursive: true });
+      cpSync(join(root, "package.json"), join(kit, "package.json"));
+      for (const name of ["jsonc-parser", "semver", "storybook"])
+        symlinkSync(
+          realpathSync(join(root, "node_modules", name)),
+          join(modules, name),
+          "junction",
+        );
+      const { status, stdout, stderr } = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `import * as base from "@devdogsuga/design-kit/storybook/base";
+const isMissing = (name) => import(name).then(() => false, ({ code }) => code === "ERR_MODULE_NOT_FOUND");
+const { addons } = base.createStorybookMain({ framework: "@storybook/html-vite" });
+console.log(JSON.stringify({
+  missing: [await isMissing("react"), await isMissing("@storybook/react-vite"), await isMissing("@devdogsuga/design-kit/storybook")],
+  names: Object.keys(base).sort(),
+  last: addons.at(-1),
+  tags: base.createStorybookPreview({ colorSchemes: ["dark"] }).tags,
+}));`,
+        ],
+        // pnpm sets NODE_PATH, which could find React in this repository.
+        { cwd: app, encoding: "utf8", env: { ...process.env, NODE_PATH: "" } },
+      );
+      expect(stderr).toBe("");
+      expect(status).toBe(0);
+      expect(JSON.parse(stdout)).toEqual({
+        missing: [true, true, true],
+        names: [
+          "createStorybookMain",
+          "createStorybookPreview",
+          "registerTagBadges",
+          "tagBadgeConfig",
+        ],
+        last: "@devdogsuga/design-kit/storybook/preset",
+        tags: ["autodocs"],
+      });
+    } finally {
+      rmSync(app, { recursive: true, force: true });
+    }
   });
 });
 

@@ -340,7 +340,7 @@ export function useReview(run: RefObject<number | null>): {
 /**
  * Prop types of a component, as Storybook reads them from the source. The server
  * answers after a restart that runs. A new run asks again, because another file
- * can have the component now.
+ * can have the component now. Null when the framework has no prop types.
  */
 export function useProps(
   componentId: string | null,
@@ -354,7 +354,7 @@ export function useProps(
   return result.status === "ready"
     ? {
         status: "ready",
-        value: isRecord(result.value) ? (result.value.argTypes ?? {}) : {},
+        value: isRecord(result.value) ? (result.value.argTypes ?? null) : null,
       }
     : result;
 }

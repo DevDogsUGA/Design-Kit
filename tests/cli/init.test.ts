@@ -2660,6 +2660,11 @@ describe("project detection", () => {
       expect(read(`.storybook/${file}`)).toContain(
         '"@devdogsuga/design-kit/storybook/base"',
       );
+    // Storybook itself adds the preview part of the addon for themes.
+    expect(read(".storybook/preview.ts")).toContain(
+      'import { withThemeByClassName } from "@storybook/addon-themes";',
+    );
+    expect(read(".storybook/preview.ts")).not.toContain("addons");
     const packages = installedPackages(run).join(" ");
     expect(packages).toContain("@storybook/addon-vitest@11.0.7");
     expect(packages).not.toContain("@storybook/react-vite");
