@@ -1560,6 +1560,41 @@ describe("uses", () => {
     expect(found.tabs).toEqual({ files: ["src/ui/tabs.tsx"], uses: [] });
     expect(found.sizes).toEqual({ files: ["src/ui/card.tsx"], uses: ["card"] });
   });
+
+  it.each([
+    ["a name", 'export { Plain } from "./plain";', "{ Plain }"],
+    ["another name", 'export { Plain as Box } from "./plain";', "{ Box }"],
+    ["every name", 'export * from "./plain";', "{ Plain }"],
+    ["a default", 'export { default } from "./plain";', "Plain"],
+    ["a package import", 'export { Plain } from "#lib/plain";', "{ Plain }"],
+  ])(
+    "finds the component of a story behind an index file with %s",
+    async (_, index, name) => {
+      const file = index.includes("#lib")
+        ? "src/lib/plain.ts"
+        : "src/ui/plain.tsx";
+      write(
+        file,
+        "export const Plain = () => null;\nexport default () => null;\n",
+      );
+      write("src/ui/index.ts", `${index}\n`);
+      write(
+        "src/pages/one.stories.tsx",
+        `import ${name} from "../ui";\nexport default { component: ${name.replace(/[{} ]/g, "")} };\n`,
+      );
+      const one = item("one", "src/pages/one.stories.tsx");
+      const page = component(
+        "page",
+        `import "~/${file.slice(4)}";`,
+        "src/routes",
+      );
+      const found = await read(one, page);
+      expect(found.one?.files).toEqual(
+        expect.arrayContaining([file, "src/ui/index.ts"]),
+      );
+      expect(found.page?.uses).toEqual(["one"]);
+    },
+  );
 });
 
 describe("index files", () => {
