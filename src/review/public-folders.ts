@@ -2,6 +2,7 @@
  * Finds the public folders of an app in a commit, and the address of each file in
  * them. It reads the configs as text, because nobody trusts their code.
  */
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type * as TsMorph from "ts-morph";
 import { nodesIn } from "../core/bindings";
@@ -67,8 +68,54 @@ export function listPublicFiles(
   return byAddress;
 }
 
+/**
+ * The same files as they are on the disk now, with their real folders. Nobody
+ * asks for their addresses.
+ */
+export function listPublicFilesOnDisk(appDir: string): string[] {
+  const configs = [appDir, join(appDir, ".storybook")].flatMap((folder) =>
+    namesIn(folder).map((name) => join(folder, name)),
+  );
+  const found = new Set<string>();
+  const seen = new Set<string>();
+  const queue = [
+    join(appDir, "public"),
+    ...foldersInConfigs(
+      { list: () => configs, readText: (file) => readFileSync(file, "utf8") },
+      appDir,
+    ).map(({ folder }) => folder),
+  ].filter((folder) => !isInside(folder, join(appDir, "src")));
+  for (let folder = queue.pop(); folder !== undefined; folder = queue.pop()) {
+    if (!isFolder(folder)) continue;
+    const real = realpathSync.native(folder);
+    if (seen.has(real)) continue;
+    seen.add(real);
+    for (const name of namesIn(real)) {
+      const path = join(real, name);
+      if (isFolder(path)) queue.push(path);
+      else found.add(path);
+    }
+  }
+  return [...found].sort();
+}
+
+const isFolder = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
+function namesIn(folder: string): string[] {
+  try {
+    return readdirSync(folder);
+  } catch {
+    // The folder is gone, or nobody made it.
+    return [];
+  }
+}
+
 /** Only running a config would show a folder that it does not name as text. */
-function foldersInConfigs(commit: CommitFiles, appDir: string): PublicFolder[] {
+function foldersInConfigs(
+  commit: Pick<CommitFiles, "list" | "readText">,
+  appDir: string,
+): PublicFolder[] {
   const storybook = join(appDir, ".storybook");
   return commit.list(appDir).flatMap((file) => {
     const isConfig =

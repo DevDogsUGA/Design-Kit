@@ -54,7 +54,7 @@ import {
   readText,
   type PreviewFiles,
 } from "./preview-files";
-import { listExtensions } from "./takeover";
+import { listExtensions } from "../review/takeover";
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
 const FOLDER = "design-kit-preview";

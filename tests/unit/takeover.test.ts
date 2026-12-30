@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canTakeOver, listExtensions } from "../../src/addon/takeover";
+import { canTakeOver, listExtensions } from "../../src/review/takeover";
 
 const VITE = listExtensions();
 const WEB = listExtensions([".web.js", ".web.tsx", ".js", ".tsx"]);

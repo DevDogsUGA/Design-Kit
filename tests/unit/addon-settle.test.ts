@@ -17,7 +17,7 @@ import {
   type FileEvent,
 } from "../../src/addon/edits";
 import { createPreviewFiles } from "../../src/addon/preview-files";
-import { listExtensions } from "../../src/addon/takeover";
+import { listExtensions } from "../../src/review/takeover";
 
 const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const stops: (() => Promise<void>)[] = [];

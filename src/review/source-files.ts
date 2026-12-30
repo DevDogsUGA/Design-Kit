@@ -218,6 +218,8 @@ export interface SourceFiles {
   pathInHash: (file: string) => string;
   /** The path of a file in an approval. */
   keyOf: (file: string) => string;
+  /** True for a file of `.storybook` that no preview loads by itself. */
+  isForNoPreview: (file: string) => boolean;
 }
 
 /** Settings that decide where an import leads. */
@@ -350,11 +352,12 @@ export function createSourceFiles(
     return settings;
   }
 
-  /** An approval covers nothing in `.storybook`, so this is only for a commit. */
-  const isBesidePreviews = (file: string): boolean =>
-    commit !== undefined &&
+  const isForNoPreview = (file: string): boolean =>
     isInside(storybookFolder, file) &&
     NO_PREVIEW_FILE.test(file.slice(storybookFolder.length + 1));
+  /** An approval covers nothing in `.storybook`, so this is only for a commit. */
+  const isBesidePreviews = (file: string): boolean =>
+    commit !== undefined && isForNoPreview(file);
 
   function readSource(file: string): SourceFile | null {
     if (commit) {
@@ -1302,6 +1305,7 @@ export function createSourceFiles(
     paths,
     pathInHash,
     keyOf,
+    isForNoPreview,
     async open(entries) {
       finder.refresh();
       const current = readSettings();

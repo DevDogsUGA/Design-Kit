@@ -87,6 +87,36 @@ export interface PageSourceReader {
   ) => Promise<PageSources[]>;
 }
 
+/** What a preview shows and `ItemSources.files` leaves out. Keys as there. */
+export interface ShownSources {
+  /** By item id. */
+  items: Record<
+    string,
+    {
+      /** The style sheets behind the index files of the item. */
+      styles: Record<string, string>;
+      /**
+       * Absolute paths. The browser loads these scripts too, and the item uses
+       * no name from them, because it reaches them only through an index file.
+       */
+      leftOut: string[];
+    }
+  >;
+  /**
+   * What `.storybook`, the theme and `starts` lead to. The hash of an index file
+   * is the one of the names that they use.
+   */
+  shared: Record<string, string>;
+}
+
+export interface ShownSourceReader {
+  /** `starts` has absolute paths of other files that count for every item. */
+  readShown: (
+    items: readonly SourceItem[],
+    starts: readonly string[],
+  ) => Promise<ShownSources>;
+}
+
 /** Ends the line of each target of `OpenFiles.resolveAll`. */
 const IN_BUILD = ["", " in a build"];
 
@@ -118,6 +148,8 @@ interface Reached {
   problems: Problem[];
   /** True when the file reads the text of a theme file, as with `?raw`. */
   showsTheme: boolean;
+  /** Index files that the imports go through, when only some names count. */
+  through: string[];
 }
 
 /**
@@ -150,7 +182,7 @@ export function createSourceReader({
   /** For files that the commit lacks, from a commit that someone trusts. */
   packageSources?: PackageSources;
   onNote?: (note: string) => void;
-}): SourceReader & PageSourceReader {
+}): SourceReader & PageSourceReader & ShownSourceReader {
   const finder = createPackageFinder(commit);
   const scanner = createPackageScanner(finder, commit?.locate);
   const sourceFiles = createSourceFiles(
@@ -162,7 +194,7 @@ export function createSourceReader({
     },
     finder,
   );
-  const { paths, keyOf, pathInHash } = sourceFiles;
+  const { paths, keyOf, pathInHash, isForNoPreview } = sourceFiles;
   // The studio does not look for them, or approvals from 0.5.0 would end.
   const publicFiles = commit && createPublicFiles(commit, paths.appDir);
   const themeSheets = createThemeSheetReader(sourceFiles);
@@ -172,6 +204,7 @@ export function createSourceReader({
     state: string;
     result: Record<string, ItemSources>;
   } | null = null;
+  let lastShown: { state: string; result: ShownSources } | null = null;
 
   return {
     async read(items, beside = []) {
@@ -234,6 +267,23 @@ export function createSourceReader({
       });
       return found;
     },
+    async readShown(items, starts) {
+      const entries = items.map(entryOf);
+      const opened = await sourceFiles.open([...entries, ...starts]);
+      const state = [
+        ...items.map(({ id, kind, file }) => `${id} ${kind} ${file}`),
+        "starts",
+        ...starts,
+        opened.state,
+      ].join("\n");
+      if (lastShown?.state === state) return lastShown.result;
+      let result: ShownSources = { items: {}, shared: {} };
+      describeItems(items, entries, opened, {
+        forShown: { starts, tell: (found) => (result = found) },
+      });
+      lastShown = { state, result };
+      return result;
+    },
   };
 
   function describeItems(
@@ -242,6 +292,7 @@ export function createSourceReader({
     { files, storybook }: { files: OpenFiles; storybook: string[] },
     {
       forPages,
+      forShown,
       withTypes,
       before,
       isOld = false,
@@ -254,6 +305,11 @@ export function createSourceReader({
         reach: (starts: Iterable<string>) => Set<string>,
         owners: (file: string) => Set<string> | undefined,
       ) => void;
+      /** Asks only for `ShownSources`. */
+      forShown?: {
+        starts: readonly string[];
+        tell: (shown: ShownSources) => void;
+      };
       /** Describes the same items with every import of a type. */
       withTypes?: () => Record<string, ItemSources>;
       /** The same with `isOld`, for `ItemSources.withTypes`. */
@@ -592,7 +648,10 @@ export function createSourceReader({
     function importsOf(file: string): Reached {
       let found = reachedFrom.get(file);
       if (found) return found;
-      found = { ...nothingReached(), running: [], showsTheme: false };
+      found = {
+        ...nothingReached(),
+        ...{ running: [], through: [], showsTheme: false },
+      };
       const source = load(file);
       if (source?.problems) found.problems.push(...source.problems);
       const reached = new Set<string>();
@@ -625,10 +684,13 @@ export function createSourceReader({
         if (onlyRuns) {
           for (const entry of throughIndexes(target.file)) reached.add(entry);
           for (const entry of runsWith(target.file)) running.add(entry);
-        } else if (commit && !next.files.includes(target.file)) {
-          const styles = stylesBehind(target.file);
-          for (const entry of styles.files) reached.add(entry);
-          found.problems.push(...styles.problems);
+        } else if (!next.files.includes(target.file)) {
+          found.through.push(target.file);
+          if (commit) {
+            const styles = stylesBehind(target.file);
+            for (const entry of styles.files) reached.add(entry);
+            found.problems.push(...styles.problems);
+          }
         }
         found.links.push(...next.links);
         found.whole.push(...next.whole);
@@ -671,6 +733,10 @@ export function createSourceReader({
 
     if (forPages) {
       forPages(reach, owners);
+      return {};
+    }
+    if (forShown) {
+      forShown.tell(describeShown(forShown.starts));
       return {};
     }
     const described = new Set(items.map(({ id }) => id));
@@ -769,6 +835,56 @@ export function createSourceReader({
         ];
       }),
     );
+
+    function describeShown(starts: readonly string[]): ShownSources {
+      const nothing: TracedTheme = { files: [], hashes: new Map() };
+      /** With what the sheets import themselves. */
+      const stylesOfAll = (all: Iterable<string>) =>
+        reach(
+          [...all].flatMap((file) =>
+            importsOf(file).through.flatMap(
+              (index) => stylesBehind(index).files,
+            ),
+          ),
+        );
+      const runningWithAll = (starts: Iterable<string>) =>
+        new Set([...starts].flatMap((file) => [...runsWith(file)]));
+
+      const first = [
+        ...storybook.filter((file) => !isForNoPreview(file)),
+        ...starts,
+        ...themeFiles,
+      ];
+      const led = reach(first);
+      const shared = new Set([...led, ...stylesOfAll(led)]);
+      const runningForAll = runningWithAll(first);
+      return {
+        shared: hashes(shared, [], nothing),
+        items: Object.fromEntries(
+          items.map(({ id }, index) => {
+            const entry = entries[index]!;
+            const own = reach([entry]);
+            const styles = stylesOfAll(own);
+            const leftOut = [
+              ...runningForAll,
+              ...runningWithAll([entry]),
+            ].filter(
+              (file) =>
+                loaderOf(file) === "script" &&
+                !own.has(file) &&
+                !shared.has(file),
+            );
+            return [
+              id,
+              {
+                styles: hashes(styles, [], nothing),
+                leftOut: [...new Set(leftOut)],
+              },
+            ];
+          }),
+        ),
+      };
+    }
 
     /** Adds what an approval from 0.5.0 can have, when that is something else. */
     function compare(id: string, now: ItemSources): ItemSources {
@@ -907,7 +1023,7 @@ interface Step {
 }
 
 /** What the names of one import lead to. */
-type Behind = Omit<Reached, "running" | "showsTheme">;
+type Behind = Omit<Reached, "running" | "showsTheme" | "through">;
 
 const nothingReached = (): Behind => ({
   files: [],

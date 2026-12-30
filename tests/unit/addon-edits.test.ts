@@ -28,7 +28,7 @@ import {
   pathOf,
   type PreviewFiles,
 } from "../../src/addon/preview-files";
-import { listExtensions } from "../../src/addon/takeover";
+import { listExtensions } from "../../src/review/takeover";
 import type { Edit } from "../../src/review/frame-messages";
 
 const later = (ms: number) => new Promise((done) => setTimeout(done, ms));

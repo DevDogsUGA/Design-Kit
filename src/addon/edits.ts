@@ -19,7 +19,7 @@ import {
   stampOf,
 } from "./preview-files";
 import { type BuilderAnswer, createSettler } from "./settle";
-import { canTakeOver } from "./takeover";
+import { canTakeOver } from "../review/takeover";
 
 export type FileEvent = "add" | "change" | "unlink";
 

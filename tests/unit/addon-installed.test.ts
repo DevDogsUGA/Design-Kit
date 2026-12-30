@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createInstalledPackages } from "../../src/addon/installed";
-import { canTakeOver, listExtensions } from "../../src/addon/takeover";
+import { canTakeOver, listExtensions } from "../../src/review/takeover";
 
 const roots: string[] = [];
 afterEach(() => {
