@@ -92,7 +92,7 @@ Everything except `add` works without `components.json`. `add` needs it, because
 
 `framework` in `design-kit.json` is `"vite"` or `"vinext"`, another name, or missing. For another name, or none, Design-Kit has no list of site pages, so the studio has no site preview, and `add` writes no stories. Everything else works.
 
-`init` writes `"vite"` for every app that lists `vite`, also for one with Vue or Svelte. The studio then has a site preview, but the list of pages is empty unless the app has TanStack Router.
+`init` selects `"vite"` for apps that list a TanStack Router package. Vite and Vite+ alone are enough to set up React Storybook without a site preview.
 
 1. Run `npx storybook@latest init`. It finds the Storybook package for the framework, such as `@storybook/vue3-vite`.
 2. Run `npx @devdogsuga/design-kit init`. It keeps your `.storybook/main.ts`, and says what to change in it.

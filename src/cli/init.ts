@@ -4,6 +4,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -242,9 +243,11 @@ async function initialize(
   const packageManager = options.packageManager ?? detectPackageManager(appDir);
   /** Null for React with Vite, which the kit sets up itself. */
   const ownStorybook = otherFramework(appDir);
+  const packages = listPackages(appDir);
+  const buildsWithVite = "vite" in packages || "vite-plus" in packages;
   const usesReactVite =
     findStorybookFramework(appDir) === REACT_VITE ||
-    (plugin !== null && !usesOtherLibrary(appDir));
+    ((buildsWithVite || plugin !== null) && !usesOtherLibrary(appDir));
   if (ownStorybook === null && !usesReactVite) {
     const { command, args } = downloadCommand(
       appDir,
@@ -374,6 +377,29 @@ async function initialize(
       deps,
     );
   }
+
+  const plannedComponents = components.ok
+    ? components
+    : (plan?.components ?? null);
+  const paths =
+    existingConfig?.paths ??
+    configuredPaths(
+      framework,
+      plannedComponents?.ok ? plannedComponents.config : undefined,
+      readThemePath(),
+    );
+  const wrongTarget = findBlockedTarget(appDir, paths, {
+    hasStoryTests,
+    skills: options.skills,
+    cn: !isPlain && options.customTokens !== "off",
+    writesComponents: plan !== null,
+  });
+  if (wrongTarget)
+    return failedResult(result, 2, {
+      id: "init.target-blocked",
+      file: wrongTarget,
+      message: `The path ${wrongTarget} has the wrong kind for init. Use a file where init writes a file and a folder where it creates a folder. Nothing was changed.`,
+    });
 
   // 2. Run shadcn init in an app without styles of its own.
   if (needsShadcn) {
@@ -626,7 +652,7 @@ async function initialize(
 
   if (plugin === null)
     result.nextSteps.push(
-      `Design-Kit has no plugin for ${framework === undefined ? "the framework of this app" : `the framework "${framework}"`}. So the studio shows no pages of the site, and "add" writes no stories. Everything else works.`,
+      `Design-Kit has no plugin for ${framework === undefined ? "the framework of this app" : `the framework "${framework}"`}. The studio has no site preview. Set "framework" in design-kit.json if the app has a supported router. The "add" command writes no stories.`,
     );
   if (isPlain)
     result.nextSteps.push(
@@ -795,6 +821,79 @@ function describeFilePaths(
   });
 }
 
+function configuredPaths(
+  framework: string | undefined,
+  components: ComponentsConfig | undefined,
+  theme: string,
+): DesignKitConfig["paths"] {
+  const { ui, hooks } = components?.resolved ?? {};
+  return {
+    ...DEFAULT_PATHS,
+    ui: normalizePath(ui ?? DEFAULT_PATHS.ui),
+    routes: findPlugin(framework)?.routes ?? DEFAULT_PATHS.routes,
+    hooks: normalizePath(hooks ?? DEFAULT_PATHS.hooks),
+    theme: normalizePath(theme),
+  };
+}
+
+/** Checks the destinations before init can write files or run installers. */
+function findBlockedTarget(
+  appDir: string,
+  paths: DesignKitConfig["paths"],
+  options: {
+    hasStoryTests: boolean;
+    skills: boolean;
+    cn: boolean;
+    writesComponents: boolean;
+  },
+): string | null {
+  const { foundations, ui, draft } = paths;
+  const targets = [
+    "package.json",
+    CONFIG_FILE_NAME,
+    ".gitignore",
+    ...["main", "preview", "manager"].map(
+      (name) =>
+        findConfigFile(appDir, `.storybook/${name}`) ?? `.storybook/${name}.ts`,
+    ),
+    findConfigFile(appDir, "eslint.config") ?? "eslint.config.mjs",
+    ...["Foundations.mdx", "contrast.ts", "design-kit.test.ts"].map((name) =>
+      posix.join(foundations, name),
+    ),
+    posix.join(ui, ".gitkeep"),
+    posix.join(draft, ".gitkeep"),
+    ...(options.hasStoryTests
+      ? [findConfigFile(appDir, "vitest.config") ?? "vitest.config.ts"]
+      : []),
+    ...(options.skills ? [...SKILL_SHIM_FILES, ...INSTRUCTION_FILES] : []),
+    ...(options.cn
+      ? [
+          CN_MODULE,
+          findConfigFile(appDir, "vite.config") ?? "vite.config.ts",
+          "tsconfig.json",
+          "tsconfig.app.json",
+        ]
+      : []),
+    ...(options.writesComponents ? ["components.json"] : []),
+  ];
+  const folders = new Set<string>([appDir]);
+  function check(path: string, isFolder: boolean): string | null {
+    const at = join(appDir, path);
+    if (folders.has(at)) return null;
+    const parent = check(dirname(path), true);
+    if (parent !== null) return parent;
+    const stat = statSync(at, { throwIfNoEntry: false });
+    if (stat && !(isFolder ? stat.isDirectory() : stat.isFile())) return path;
+    if (isFolder) folders.add(at);
+    return null;
+  }
+  for (const path of targets) {
+    const blocked = check(path, false);
+    if (blocked) return blocked;
+  }
+  return null;
+}
+
 /** The theme file of a new config. */
 function themePath(components: ComponentsConfig | undefined): string {
   return normalizePath(components?.theme ?? "src/index.css");
@@ -814,14 +913,7 @@ function createConfig(
     colorSchemes: ColorScheme[];
   },
 ): DesignKitConfig {
-  const { ui, hooks } = components?.resolved ?? {};
-  const paths = {
-    ...DEFAULT_PATHS,
-    ui: normalizePath(ui ?? DEFAULT_PATHS.ui),
-    routes: findPlugin(framework)?.routes ?? DEFAULT_PATHS.routes,
-    hooks: normalizePath(hooks ?? DEFAULT_PATHS.hooks),
-    theme: normalizePath(theme),
-  };
+  const paths = configuredPaths(framework, components, theme);
   // Only a new config gets a baseline. A later run must not hide a new gap.
   const exclude = listComponentsWithoutStory(appDir, paths.ui);
   const config: DesignKitConfig = {

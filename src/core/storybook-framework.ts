@@ -3,16 +3,13 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { usesVite } from "../storybook/builder";
 import { listPackages } from "./paths";
+import { loadTs, parseSource } from "./stories";
 
 export const REACT_VITE = "@storybook/react-vite";
 
 /** Packages of Storybook and of others that are a framework, and no addon. */
 const FRAMEWORK_PACKAGE =
   /^@storybook\/(?!addon-|builder-)(?:angular|ember|nextjs|sveltekit|[\w-]+-(?:vite|webpack5))$|^storybook-framework-|^@[\w-]+\/(?:storybook-)?framework(?:-|$)|^storybook-(?!addon-)[\w-]+-(?:vite|rsbuild|webpack5)$/;
-
-/** The same framework in the config of Storybook, also inside a call or `name`. */
-const IN_CONFIG =
-  /(?<![\w$.])["']?framework["']?\s*:\s*(?:\{\s*["']?name["']?\s*:\s*)?(?:[\w$.]+\(\s*)*["'`]([^"'`]+)["'`]/;
 
 /**
  * The config of Storybook decides, then package.json. Null for an app without
@@ -22,7 +19,7 @@ const IN_CONFIG =
 export function findStorybookFramework(appDir: string): string | null {
   const text = readMain(appDir);
   if (text !== null) {
-    const named = IN_CONFIG.exec(text)?.[1];
+    const named = frameworkInConfig(text);
     if (named) return named.replace(/\/package\.json$/, "");
     if (/["']@devdogsuga\/design-kit\/storybook["']/.test(text))
       return REACT_VITE;
@@ -31,6 +28,43 @@ export function findStorybookFramework(appDir: string): string | null {
     FRAMEWORK_PACKAGE.test(name),
   );
   return found.includes(REACT_VITE) ? REACT_VITE : (found[0] ?? null);
+}
+
+/** Reads the framework property without evaluating the Storybook config. */
+function frameworkInConfig(text: string): string | undefined {
+  const ts = loadTs();
+  const source = parseSource(ts, text, "main.ts");
+  function readName(
+    value: import("ts-morph").ts.Expression,
+  ): string | undefined {
+    if (ts.isStringLiteralLike(value)) return value.text;
+    if (ts.isCallExpression(value)) {
+      const [argument] = value.arguments;
+      if (argument) return readName(argument);
+    }
+    return undefined;
+  }
+  function visit(node: import("ts-morph").ts.Node): string | undefined {
+    if (
+      ts.isPropertyAssignment(node) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)) &&
+      node.name.text === "framework"
+    ) {
+      const value = node.initializer;
+      if (!ts.isObjectLiteralExpression(value)) return readName(value);
+      for (const property of [...value.properties].reverse()) {
+        if (
+          ts.isPropertyAssignment(property) &&
+          (ts.isIdentifier(property.name) ||
+            ts.isStringLiteralLike(property.name)) &&
+          property.name.text === "name"
+        )
+          return readName(property.initializer);
+      }
+    }
+    return ts.forEachChild(node, visit);
+  }
+  return visit(source);
 }
 
 /** The config file without the lines that are only a comment. */

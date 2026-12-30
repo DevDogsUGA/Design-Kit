@@ -1,4 +1,4 @@
-/** Vite and Vite+. The pages come from TanStack Router. */
+/** TanStack Router with Vite or Vite+. */
 import { listPackages } from "../core/paths";
 import {
   alwaysRedirects,
@@ -13,9 +13,13 @@ import type { FoundPage, FrameworkPlugin } from "./types";
 export const vitePlugin: FrameworkPlugin = {
   name: "vite",
   detect(appDir) {
-    // Vite+ is `vite-plus`. An app can list `vite` as an alias of its core.
     const packages = listPackages(appDir);
-    return "vite" in packages || "vite-plus" in packages;
+    return (
+      "@tanstack/react-router" in packages ||
+      "@tanstack/react-start" in packages ||
+      "@tanstack/router-plugin" in packages ||
+      "@tanstack/router-vite-plugin" in packages
+    );
   },
   routes: "src/routes",
   pages: {

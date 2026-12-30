@@ -41,8 +41,13 @@ describe("the plugin of an app", () => {
   it.each([
     [{ vite: "npm:@voidzero-dev/vite-plus-core@1.3.0" }],
     [{ "vite-plus": "1.3.0" }],
-  ])("is vite for an app with Vite+: %j", (devDependencies) => {
+  ])("requires TanStack Router with Vite+: %j", (devDependencies) => {
     write("package.json", { devDependencies });
+    expect(detectFramework(app)).toBeNull();
+    write("package.json", {
+      devDependencies,
+      dependencies: { "@tanstack/react-router": "1.168.0" },
+    });
     expect(detectFramework(app)).toBe("vite");
   });
 

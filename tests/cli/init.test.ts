@@ -121,6 +121,7 @@ function writeProject(
     scripts: { test: "vitest run" },
     devDependencies: {
       ...{ tailwindcss: "4.3.0", vite: "8.4.4", vitest: "5.1.2" },
+      "@tanstack/react-router": "1.168.0",
     },
     ...changes.packageJson,
   });
@@ -2651,6 +2652,68 @@ describe("project detection", () => {
     expect(snapshot()).toEqual(before);
   });
 
+  it("ignores Tailwind in a nested package when choosing a plain theme", async () => {
+    writeOtherApp("@storybook/html-vite");
+    rmSync(join(app, "components.json"));
+    rmSync(join(app, "tsconfig.json"));
+    write("src/styles/app.css", ":root { --ink: black; }");
+    writeJson("packages/widget/package.json", { name: "widget" });
+    write("packages/widget/style.css", '@import "tailwindcss";');
+
+    expect(await init({ install: false })).toMatchObject({ ok: true });
+    expect(readDesignKitConfig(app).paths.theme).toBe("src/styles/app.css");
+    expect(exists("components.json")).toBe(false);
+  });
+
+  it("uses a workspace Storybook framework with options before its name", async () => {
+    writeOtherApp("@acme/storybook", false);
+    write(
+      ".storybook/main.ts",
+      'export default { framework: { options: { builder: { name: "ignore" } }, name: "@acme/storybook" } };',
+    );
+    expect(await init({ framework: "other", install: false })).toMatchObject({
+      ok: true,
+    });
+    expect(read(".storybook/manager.ts")).toContain(
+      '"@devdogsuga/design-kit/storybook/base"',
+    );
+  });
+
+  it.each([
+    "src/design",
+    "src/design/contrast.ts",
+    ".storybook/preview.ts",
+    "eslint.config.mjs",
+  ])("writes nothing when %s has the wrong kind", async (path) => {
+    writeOtherApp("@storybook/html-vite");
+    if (path === "eslint.config.mjs") rmSync(join(app, path));
+    if (path === "src/design") write(path, "Keep this file.\n");
+    else mkdirSync(join(app, path), { recursive: true });
+    const before = snapshot();
+    const run = createRun();
+    expect(await init({ framework: "other" }, { run })).toMatchObject({
+      ok: false,
+      diagnostics: expect.arrayContaining([
+        expect.objectContaining({ file: path }),
+      ]),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+  });
+
+  it("sets up Vue with Vite without selecting the TanStack Router plugin", async () => {
+    writeOtherApp("@storybook/vue3-vite");
+    const manifest = readPackage();
+    writeJson("package.json", {
+      ...manifest,
+      devDependencies: { ...manifest.devDependencies, vite: "8.4.4" },
+    });
+    const result = await init({ install: false });
+    expect(result.ok).toBe(true);
+    expect(readDesignKitConfig(app)).not.toHaveProperty("framework");
+    expect(result.nextSteps.join("\n")).toContain("site preview");
+  });
+
   it("sets up an app that has Storybook and no plugin", async () => {
     writeOtherApp("@storybook/vue3-vite", false);
     const run = createRun();
@@ -2710,7 +2773,7 @@ describe("project detection", () => {
     expect(readDesignKitConfig(app).framework).toBe("nuxt");
   });
 
-  it("treats an app with Vite+ as an app with Vite", async () => {
+  it("sets up React Storybook with Vite+ alone", async () => {
     writeProject({
       packageJson: {
         dependencies: { react: "19.3.1" },
@@ -2718,7 +2781,10 @@ describe("project detection", () => {
       },
     });
     expect((await init()).exitCode).toBe(0);
-    expect(readDesignKitConfig(app).framework).toBe("vite");
+    expect(readDesignKitConfig(app)).not.toHaveProperty("framework");
+    expect(read(".storybook/main.ts")).toContain(
+      '"@devdogsuga/design-kit/storybook"',
+    );
   });
 
   it("exits 2 for an invalid design-kit.json and changes nothing", async () => {

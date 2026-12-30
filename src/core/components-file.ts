@@ -115,12 +115,12 @@ export function findPlainThemes(appDir: string): {
   importsTailwind: boolean;
   themes: string[];
 } {
-  const files = findStyleFiles(appDir);
+  const files = findStyleFiles(appDir).filter(
+    ({ path }) => !isInPackage(appDir, path),
+  );
   return {
     importsTailwind: files.some((file) => file.isEntry),
-    themes: files
-      .filter(({ hasTheme, path }) => hasTheme && !isInPackage(appDir, path))
-      .map(({ path }) => path),
+    themes: files.filter(({ hasTheme }) => hasTheme).map(({ path }) => path),
   };
 }
 
