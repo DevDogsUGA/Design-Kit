@@ -209,7 +209,7 @@ export function Stage({
                       report({
                         item,
                         variation: variation.key,
-                        result,
+                        ...{ result, run: result.run },
                       });
                   }}
                   onStale={() => onStale(item)}

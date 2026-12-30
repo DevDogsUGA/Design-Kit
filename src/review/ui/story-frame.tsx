@@ -52,6 +52,8 @@ export interface FrameTools {
 /** What a frame shows of a story with its original props. */
 export interface Preview {
   storyId: string;
+  /** The run of Storybook that the page came from. */
+  run: number;
   /** `ItemReview.code` when the page opened. */
   code: string | null;
   /** False when Storybook shows an error, or nothing at all. */
@@ -61,6 +63,8 @@ export interface Preview {
 /** What Storybook found in a story with its original props. */
 export interface StoryResult {
   storyId: string;
+  /** The run of Storybook that the page came from. */
+  run: number;
   /** `ItemReview.code` when the page opened. */
   code: string;
   issues: CheckIssue[];
@@ -93,7 +97,9 @@ function addFailure(before: CheckIssue[], issue: CheckIssue): CheckIssue[] {
  * One story in the Storybook that runs now. The pages of an older one leave the
  * studio, so nothing that they say counts, and they cannot load again.
  */
-export function StoryFrame(props: ComponentProps<typeof StoryPages>) {
+export function StoryFrame(
+  props: Omit<ComponentProps<typeof StoryPages>, "run">,
+) {
   const { run, isStarting } = useStudio().storybook;
   /** The box keeps its size, so the canvas does not move. */
   const [size, setSize] = useState<Size>(props.device);
@@ -101,7 +107,7 @@ export function StoryFrame(props: ComponentProps<typeof StoryPages>) {
     return (
       <StoryPages
         key={run}
-        {...props}
+        {...{ ...props, run }}
         onSize={(next) => {
           setSize(next);
           props.onSize?.(next);
@@ -126,6 +132,7 @@ export function StoryFrame(props: ComponentProps<typeof StoryPages>) {
  */
 function StoryPages({
   storybook,
+  run,
   storyId,
   viewMode,
   theme,
@@ -143,6 +150,8 @@ function StoryPages({
   onStale,
 }: {
   storybook: string;
+  /** Always the one of these pages, also after Storybook started again. */
+  run: number;
   storyId: string;
   viewMode: "story" | "docs";
   theme: ColorScheme;
@@ -251,7 +260,7 @@ function StoryPages({
       isAxeOff: skipsAxe.current || addon.current?.isOff === true,
       isAxeInstalled: !isAxeMissing,
     });
-    onResult({ storyId, code, issues, isAxeMissing });
+    onResult({ storyId, run, code, issues, isAxeMissing });
   }
   function markRendered() {
     clearTimeout(retry.current);
@@ -260,7 +269,7 @@ function StoryPages({
     setAttempt(0);
     if (!isEdited() && !isStale())
       setPreview({
-        storyId,
+        ...{ storyId, run },
         code,
         // A story whose play function failed is still on the page.
         hasRendered: failures.current.every(({ rule }) => rule !== "error"),
@@ -448,7 +457,7 @@ function StoryPages({
     if (preview?.storyId === storyId && preview.code === code)
       onShow?.(preview);
     else if (hasGivenUp && page.code === code)
-      onShow?.({ storyId, code, hasRendered: false });
+      onShow?.({ storyId, run, code, hasRendered: false });
     return () => onShow?.(null);
   }, [preview, storyId, page, code, hasGivenUp]);
   const shownPage = (

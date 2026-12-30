@@ -8,7 +8,13 @@ import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
-import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
+import {
+  type Picked,
+  previewsOf,
+  type Previews,
+  settlePicks,
+  sightOf,
+} from "./previews";
 import { marksToTakeBack, type OldCode } from "./reports";
 import { isTyping } from "./shortcuts";
 import { firstOpenStep, isCovered } from "./status";
@@ -60,7 +66,7 @@ function keepOrAdd<T>(list: readonly [T, ...T[]], value: T): [T, ...T[]] {
 export function useVariationReview(
   view: View,
   state: ReviewState | null,
-  previews: Previews,
+  allPreviews: Previews,
   /** A panel can hide the previews. */
   cover: { isOn: boolean; close: () => void },
 ): {
@@ -72,7 +78,8 @@ export function useVariationReview(
    */
   takeBackMarks: (because: OldCode) => Promise<readonly string[]>;
 } {
-  const { project, links, act } = useStudio();
+  const { project, storybook, links, act } = useStudio();
+  const previews = previewsOf(allPreviews, storybook.run);
   const { run, isRunning, failure } = useAction();
   /** The item of the last action. Its error says nothing about another one. */
   const [marked, setMarked] = useState<string | null>(null);
@@ -182,13 +189,17 @@ export function useVariationReview(
       sent.current.push(
         ...changed.map(({ key }) => ({ item: item.id, key, at: Date.now() })),
       );
-    return run({
-      type: "mark-variations",
-      item: item.id,
-      source: review.source,
-      variations: changed.map(({ key }) => key),
-      isApproved,
-    });
+    return run(
+      {
+        type: "mark-variations",
+        item: item.id,
+        source: review.source,
+        variations: changed.map(({ key }) => key),
+        isApproved,
+      },
+      // The previews that the reviewer saw are of this one.
+      storybook.run,
+    );
   }
   function next() {
     const group = nextGroup(variations, shown, size.current, flagged);

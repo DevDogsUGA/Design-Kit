@@ -49,6 +49,8 @@ export interface Report {
   item: Pick<ReviewItem, "id" | "file">;
   variation: VariationKey;
   result: Pick<StoryResult, "code" | "issues">;
+  /** The run of Storybook of the preview. Null opens the check again. */
+  run: number | null;
   /** The reviewer ran the check, and did not only open the preview. */
   isAsked?: boolean;
 }
@@ -177,7 +179,7 @@ export function createReportQueue(
       unsaved.set(nameOf(report), { ...report, runsAgain: true });
     if (reports.length > 0) handlers.onUnsaved(reports);
   }
-  /** Everything about the first item that waits. */
+  /** Everything about the first item that waits, from the same run. */
   function nextBatch(now: ReviewState) {
     for (const [name, report] of waiting)
       // The code changed since, and its previews load again.
@@ -189,8 +191,9 @@ export function createReportQueue(
           review,
           item: first.item.id,
           batch: [...waiting.values()].filter(
-            ({ item }) => item.id === first.item.id,
+            ({ item, run }) => item.id === first.item.id && run === first.run,
           ),
+          run: first.run,
         }
       : null;
   }
@@ -199,18 +202,21 @@ export function createReportQueue(
       take(undefined);
       const next = state && nextBatch(state);
       if (!next) return;
-      const { item, review, batch } = next;
+      const { item, review, batch, run } = next;
       for (const report of batch) waiting.delete(nameOf(report));
-      const outcome = await act({
-        type: "report-checks",
-        // The server wants the newest one. A result depends on the code only.
-        ...{ item, source: review.source },
-        results: batch.map(({ variation, result, isAsked }) => ({
-          variation,
-          issues: result.issues,
-          ...(isAsked && { isAsked }),
-        })),
-      });
+      const outcome = await act(
+        {
+          type: "report-checks",
+          // The server wants the newest one. A result depends on the code only.
+          ...{ item, source: review.source },
+          results: batch.map(({ variation, result, isAsked }) => ({
+            variation,
+            issues: result.issues,
+            ...(isAsked && { isAsked }),
+          })),
+        },
+        run ?? undefined,
+      );
       const now = outcome.state;
       if (!outcome.ok) {
         for (const report of batch) {
@@ -268,7 +274,7 @@ export function createReportQueue(
     const issues = [{ rule: UNCHECKED, text: "The code just changed." }];
     const result = { ...report.result, issues };
     // The reviewer asked for the check, and not for this.
-    add({ ...report, result, isAsked: false });
+    add({ ...report, result, run: null, isAsked: false });
   }
 
   return {

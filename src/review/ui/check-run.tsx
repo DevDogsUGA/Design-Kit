@@ -211,7 +211,7 @@ function useCheckRun(
             variation={variation}
             onResult={(result) => {
               report({
-                ...{ item, variation: variation.key, result },
+                ...{ item, variation: variation.key, result, run: result.run },
                 isAsked: running?.asked.includes(variation.key),
               });
               settle(variation.key, false);

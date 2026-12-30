@@ -30,6 +30,7 @@ function start() {
   let approving: ReviewState["approving"] = null;
   let isReachable = true;
   let isOldPreview = false;
+  let storybookRun = 0;
   const saved = new Map<VariationKey, CheckIssue[]>();
   const sourceNow = () => `${code} ${decision}`;
   const state = (): ReviewState => ({
@@ -59,6 +60,7 @@ function start() {
     problems: [],
   });
   const requests: {
+    run: number | undefined;
     results: [VariationKey, ...string[]][];
     asked: VariationKey[];
     answer: () => void;
@@ -66,10 +68,11 @@ function start() {
   const failures: (string | null)[] = [];
   const again: VariationKey[] = [];
   let refusal: string | null = null;
-  function act(action: StudioAction): Promise<Outcome> {
+  function act(action: StudioAction, run?: number): Promise<Outcome> {
     if (action.type !== "report-checks") throw new Error(action.type);
     return new Promise((done) => {
       requests.push({
+        run,
         results: action.results.map(({ variation, issues }) => [
           variation,
           ...issues.map(({ rule }) => rule),
@@ -119,11 +122,11 @@ function start() {
   read();
   const item = { id: "tag", file: "tag.stories.tsx" };
   const add = (issues: CheckIssue[], variation: VariationKey = phone) =>
-    queue.add({ item, variation, result: { code, issues } });
+    queue.add({ item, variation, run: storybookRun, result: { code, issues } });
   /** The reviewer runs the check of the phone again. */
   const rerun = (issues: CheckIssue[]) =>
     queue.add({
-      ...{ item, variation: phone, isAsked: true },
+      ...{ item, variation: phone, isAsked: true, run: storybookRun },
       result: { code, issues },
     });
   return {
@@ -161,6 +164,8 @@ function start() {
     connect: (isOn: boolean) => (isReachable = isOn),
     /** Storybook has started again, and the page does not know it yet. */
     restart: (isOld: boolean) => (isOldPreview = isOld),
+    /** The next results come from the previews of another Storybook. */
+    openNext: () => (storybookRun += 1),
   };
 }
 
@@ -462,6 +467,23 @@ describe("the queue of check results", () => {
     await page.answer();
     expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
     expect(page.failures.every((error) => error === null)).toBe(true);
+  });
+  it("sends each result with the run of its own preview", async () => {
+    const page = start();
+    await page.report([]);
+    await page.report([], desktop);
+    page.openNext();
+    page.add([], "plain/tablet/light");
+    // Storybook has started again before the first answer.
+    await page.answer();
+    await page.answer();
+    await page.answer();
+    expect(page.requests.map(({ run }) => run)).toEqual([0, 0, 1]);
+    page.queue.takeBackAll();
+    await vi.advanceTimersByTimeAsync(300);
+    // Opening a check again is about no preview.
+    expect(page.requests.at(-1)?.run).toBeUndefined();
+    expect(page.requests).toHaveLength(4);
   });
   it("runs such a check again when the page saw the restart before", async () => {
     const page = start();
