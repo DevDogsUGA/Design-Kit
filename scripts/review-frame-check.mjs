@@ -125,39 +125,31 @@ async function host() {
   await once(server, "listening");
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
-/** As `design-kit review` does, this starts Storybook again when the addon asks. */
-const RESTART_EXIT_CODE = 86;
+/**
+ * The addon asks for a restart and never ends Storybook. No review server runs
+ * here, so Storybook goes on until this check starts it again.
+ */
+const ASKS = /^Design-Kit restart: .+$/m;
 async function storybook(port, origin, more = {}) {
   let restarts = 0;
   let current = await startStorybook(port, origin, more);
-  let isStopped = false;
-  function follow({ child }) {
-    child.once("exit", (code) => {
-      if (isStopped || code !== RESTART_EXIT_CODE) return;
-      current = startStorybook(port, origin, more).then((next) => {
-        restarts += 1;
-        current = next;
-        follow(next);
-        return next;
-      });
-      current.catch((error) => check("Storybook starts again", false, error));
-    });
-  }
-  follow(current);
   return {
     url: current.url,
     restarts: () => restarts,
-    /** Waits until it has started again after `before` restarts. */
-    async restarted(before) {
-      for (let i = 0; restarts <= before; i += 1) {
-        if (i === 600) throw new Error("Storybook did not start again.");
+    asks: () => ASKS.test(current.output()),
+    /** As `design-kit review` does, this waits for the question of the addon. */
+    async restarted() {
+      for (let i = 0; !this.asks(); i += 1) {
+        if (i === 600) throw new Error("The addon did not ask for a restart.");
+        if (current.child.exitCode !== null)
+          throw new Error(`Storybook ended.\n${current.output()}`);
         await sleep(100);
       }
+      await current.stop();
+      current = await startStorybook(port, origin, more);
+      restarts += 1;
     },
-    async stop() {
-      isStopped = true;
-      await (await current).stop();
-    },
+    stop: () => current.stop(),
   };
 }
 async function startStorybook(port, origin, more) {
@@ -181,7 +173,7 @@ async function startStorybook(port, origin, more) {
     if (child.exitCode !== null) throw new Error(output);
     if ((await fetch(url + "/index.json").catch(() => null))?.ok)
       return {
-        ...{ url, child },
+        ...{ url, child, output: () => output },
         async stop() {
           process.kill(-child.pid, "SIGKILL");
           await once(child, "exit");
@@ -388,27 +380,22 @@ try {
   const takeOver = neighborPath("spike-word.ts");
   const wordOf = async ({ frame }) =>
     (await frame.locator(".p-2").innerText()).trim();
-  /** A page that finds such a file itself waits for the next Storybook. */
+  /** A page that finds such a file itself makes the addon ask for a restart. */
   const openWord = async (app) => {
     for (;;) {
-      const before = app.restarts();
       const opened = await open(studio.origin, app.url, "spike-other--word");
-      const shown = opened.frame.locator(".p-2").waitFor();
-      const isShown = await Promise.race([
-        shown.then(() => true),
-        app.restarted(before).then(() => false),
-      ]);
-      shown.catch(() => {});
-      if (isShown) return opened;
+      await opened.frame.locator(".p-2").waitFor();
+      if (!app.asks()) return opened;
       await opened.page.close();
+      await app.restarted();
     }
   };
   writeFileSync(takeOver, 'export const word = "Taken over";\n');
-  await linked.restarted(0);
+  await linked.restarted();
   const taken = await openWord(linked);
   const takenWord = await wordOf(taken);
   rmSync(takeOver);
-  await linked.restarted(1);
+  await linked.restarted();
   const givenBack = await openWord(linked);
   // The studio opens each page again after a restart.
   const rowAgain = await open(studio.origin, linked.url, "spike--row");
