@@ -177,6 +177,15 @@ async function start({
 }
 
 describe("configuration and linked stylesheets", () => {
+  it("restarts for an import map edit before the first preview opens", async () => {
+    const app = await start({
+      initial: { "package.json": '{"imports":{"#card":"./src/old.js"}}' },
+    });
+    app.write("package.json", '{"imports":{"#card":"./src/new.js"}}');
+    expect(await app.editsOpen()).toBeNull();
+    expect(app.restarts).toEqual(["package.json changed."]);
+  });
+
   it("follows a Sass partial through a workspace package manifest", async () => {
     const app = await start();
     app.write(
@@ -917,6 +926,14 @@ describe("a new file that takes over an import", () => {
 });
 
 describe("preview-files resolution", () => {
+  it("keeps the normal address query and removes only the hot update time", async () => {
+    const app = await start();
+    const files = createPreviewFiles(app.root, () => []);
+    const address = "/src/foo.js?item=a%20b&t=preview";
+    files.note(address + "&t=1798662000000");
+    expect(files.addressesOf(join(app.root, "src/foo.js"))).toEqual([address]);
+  });
+
   it("follows root-relative CSS imports, trailing-slash aliases, tsconfig paths, and symlinks", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-pf-")));
     const shared = realpathSync(

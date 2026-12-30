@@ -18,7 +18,12 @@ describe("canTakeOver", () => {
     ["src/card.test.tsx", "src/card.tsx", false, "a test"],
     ["src/card.stories.tsx", "src/card.tsx", false, "stories"],
     ["src/card.d.ts", "src/card.ts", false, "types"],
-    ["src/card.web.js", "src/card.js", false, "the app does not set .web.js"],
+    [
+      "src/card.web.js",
+      "src/card.js",
+      true,
+      "the final config may add .web.js",
+    ],
     ["src/card.css", "src/card.tsx", false, "an import names .css in full"],
     ["src/card.tsx", "src/card.css", false, "also the other way"],
     ["src/card/header.tsx", "src/card.tsx", false, "a part of the card"],
@@ -114,9 +119,12 @@ describe("canTakeOver", () => {
     ["src/card.web.js", "src/card/index.js", true],
     ["src/card/index.web.js", "src/card/index.js", true],
     ["src/card.web.test.js", "src/card.js", false],
-    // The app sets its own list, so Vite does not try .ts.
-    ["src/card.ts", "src/card.js", false],
-  ])("follows the extensions of the app: %s and %s: %s", (file, other, is) => {
-    expect(canTakeOver(file, other, WEB)).toBe(is);
-  });
+    // The addon still counts extensions from Vite's default list.
+    ["src/card.ts", "src/card.js", true],
+  ])(
+    "uses the app and default extensions: %s and %s: %s",
+    (file, other, is) => {
+      expect(canTakeOver(file, other, WEB)).toBe(is);
+    },
+  );
 });

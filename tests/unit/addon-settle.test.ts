@@ -218,6 +218,27 @@ describe("an edit whose two answers never agree", () => {
       '@import "./tokens.css";\na { color: blue }',
     ],
     [
+      "a plugin that puts the comparison query in a CSS string",
+      {
+        files: SHEETS,
+        plugins: () => [
+          {
+            name: "query-content",
+            enforce: "pre",
+            transform(code, id) {
+              if (!id.includes("app.css")) return;
+              const query = id.includes("?__design_kit_check=1")
+                ? "?__design_kit_check=1"
+                : "";
+              return `${code} .query { content: "${query}" }`;
+            },
+          },
+        ],
+      },
+      "src/app.css",
+      '@import "./tokens.css";\na { color: blue }',
+    ],
+    [
       "a number that counts the answers",
       {
         files: SHEETS,
@@ -353,10 +374,16 @@ describe("proof at the normal address", () => {
     ["answer is the file", "raw", true],
     ["an unchanged answer with a changed selector", "selector", false],
     ["two equal answers after an edit before the first load", "first", false],
+    ["a hashed CSS module edited before the first load", "first-module", false],
     ["two equal intermediate answers that stay the same", "twice", false],
     ["an old script with a source map filled from disk", "map", false],
   ] as const)("%s", async (_, scenario, shouldOpen) => {
-    const name = scenario === "map" ? "src/card.js" : "src/card.css";
+    const name =
+      scenario === "map"
+        ? "src/card.js"
+        : scenario === "first-module"
+          ? "src/card.module.css"
+          : "src/card.css";
     const address = `/${name}`;
     const old =
       scenario === "map"
@@ -373,6 +400,9 @@ describe("proof at the normal address", () => {
     const app = await start({
       files: scenario === "new" ? {} : { [name]: old },
       waitMs: scenario === "twice" ? 2200 : 450,
+      css: {
+        modules: { generateScopedName: "[name]_[local]_[hash:base64:5]" },
+      },
       plugins: () =>
         late
           ? [
@@ -399,7 +429,8 @@ describe("proof at the normal address", () => {
           : [],
     });
     const url = scenario === "raw" ? address + "?direct" : address;
-    if (scenario !== "first" && scenario !== "new") {
+    const isFirst = scenario === "first" || scenario === "first-module";
+    if (!isFirst && scenario !== "new") {
       await app.load(url);
       await later(200);
     }
@@ -412,7 +443,7 @@ describe("proof at the normal address", () => {
         name,
         scenario === "selector" ? "a .active { color: red }" : edited,
       );
-      if (scenario === "first") await app.load(url);
+      if (isFirst) await app.load(url);
     }
     if (scenario === "twice") {
       app.edit(name, "a .active { color: green }");

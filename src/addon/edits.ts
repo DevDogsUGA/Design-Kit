@@ -214,14 +214,13 @@ export function createEdits({
       const pkg = pathOf(dir, "package.json");
       const pkgKey = pathKey(pkg);
       if (!packages.has(pkgKey)) {
-        const stamp = stampOf(pkg);
+        const initial = start.manifest(pkg) ?? manifestState(pkg);
         packages.set(pkgKey, {
           path: pkg,
-          stamp,
-          resolution: packageResolution(pkg),
+          ...initial,
           recheck: undefined,
         });
-        if (stamp !== undefined) installed.follow(dir);
+        if (initial.stamp !== undefined) installed.follow(dir);
       }
       if (pathKey(dir) === rootKey) break;
       const parent = pathOf(dirname(dir));
@@ -229,6 +228,9 @@ export function createEdits({
       dir = parent;
     }
   }
+
+  const appManifest = pathOf(root, "package.json");
+  if (start.manifest(appManifest)) snapshotPackages(appManifest);
 
   function snapshotNear(file: string) {
     const folder = pathOf(dirname(file));
@@ -610,9 +612,15 @@ export function createSettingsCheck(root: string) {
   };
 }
 
-/** Records the names that already existed before the builder could load files. */
+const manifestState = (file: string) => ({
+  stamp: stampOf(file),
+  resolution: packageResolution(file),
+});
+
+/** Records paths and import settings before the builder can load files. */
 export function snapshotPaths(root: string, startedAt = Date.now()) {
   const folders = new Map<string, ReadonlySet<string>>();
+  const manifests = new Map<string, ReturnType<typeof manifestState>>();
   const open = [pathOf(root)];
   for (const folder of open) {
     if (folders.size >= MAX_SCAN_FILES) break;
@@ -622,9 +630,14 @@ export function snapshotPaths(root: string, startedAt = Date.now()) {
         pathKey(folder),
         new Set(entries.map(({ name }) => pathKey(name))),
       );
-      for (const entry of entries)
+      for (const entry of entries) {
         if (entry.isDirectory() && !IGNORED_FOLDERS.has(entry.name))
           open.push(pathOf(folder, entry.name));
+        if (entry.name === "package.json" && !entry.isDirectory()) {
+          const file = pathOf(folder, entry.name);
+          manifests.set(pathKey(file), manifestState(file));
+        }
+      }
     } catch {
       // Nothing about a directory we could not read proves that a path is new.
     }
@@ -632,6 +645,7 @@ export function snapshotPaths(root: string, startedAt = Date.now()) {
 
   return {
     startedAt,
+    manifest: (file: string) => manifests.get(pathKey(file)),
     isNew(file: string) {
       for (let child = pathOf(file); ;) {
         const name = basename(child);

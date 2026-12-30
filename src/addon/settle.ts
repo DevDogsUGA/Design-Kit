@@ -14,7 +14,7 @@ const LOOK_MS = 25;
 const REPLY_MS = 1000;
 const COMPARE = "__design_kit_check=1";
 const MAP_TAIL =
-  /\r?\n?\/\/[#@] sourceMappingURL=[^\r\n]*\s*$|\s*\/\*[#@] sourceMappingURL=[^*]*\*\/\s*$/;
+  /(?:^|\r?\n)[ \t]*\/\/[#@] sourceMappingURL=[^\s"'`]+\s*$|\s*\/\*[#@] sourceMappingURL=[^*]*\*\/\s*$/;
 
 /** Null means the builder gave no answer. */
 export type BuilderAnswer = string | { status: number } | null;
@@ -158,7 +158,7 @@ export function createSettler({
     return (
       other !== null &&
       count(source, inputs(url)) === 0 &&
-      sameAnswer(answer, other)
+      sameAnswer(answer, normalViteAddress(other))
     );
   }
 
@@ -299,6 +299,16 @@ function hasFirstContent(file: string): boolean {
 const sameBytes = (left: Buffer | null, right: Buffer | null): boolean =>
   left === null || right === null ? left === right : left.equals(right);
 
+/** Vite puts the probe URL in its hot context and stylesheet ID. */
+function normalViteAddress(answer: Answer): Answer {
+  return typeof answer === "string"
+    ? answer.replace(
+        /((?:import\.meta\.hot = __vite__createHotContext\(|const __vite__id = )"[^"\r\n]*?)[?&]__design_kit_check=1(?=")/g,
+        "$1",
+      )
+    : answer;
+}
+
 /** Remove source maps and hot update times before comparing code. */
 function sameAnswer(first: Answer, second: Answer): boolean {
   if (typeof first !== "string" || typeof second !== "string")
@@ -312,12 +322,10 @@ function sameAnswer(first: Answer, second: Answer): boolean {
 function clean(text: string): string {
   return text
     .replace(MAP_TAIL, "")
-    .replace(/([?&])t=\d{10,}(&?)/g, (_, before: string, after: string) =>
-      after ? before : "",
-    )
-    .replaceAll(`?${COMPARE}&`, "?")
-    .replaceAll(`?${COMPARE}`, "")
-    .replaceAll(`&${COMPARE}`, "");
+    .replace(
+      /([?&])t=\d{13}(&|(?=["'`\s)#]|$))/g,
+      (_, before: string, after: string) => (after ? before : ""),
+    );
 }
 
 function isFileAnswer(

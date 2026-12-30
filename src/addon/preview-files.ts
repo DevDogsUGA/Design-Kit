@@ -142,9 +142,12 @@ export function fileAtAddress(root: string, address: string): string | null {
 /** The address without the time that a hot update adds. */
 function cleanAddress(address: string): string {
   const url = new URL(address, "http://localhost");
-  url.searchParams.delete("t");
-  // `searchParams` would write `?import` as `?import=`.
-  return url.pathname + url.search.replace(/=(?=&|$)/g, "");
+  const query = url.search
+    .slice(1)
+    .split("&")
+    .filter((part) => !/^t=\d{13}$/.test(part))
+    .join("&");
+  return url.pathname + (query === "" ? "" : `?${query}`);
 }
 
 export interface PreviewFiles {
