@@ -48,7 +48,7 @@ export const marksToTakeBack = <T extends { item: string; at: number }>(
 export interface Report {
   item: Pick<ReviewItem, "id" | "file">;
   variation: VariationKey;
-  result: Pick<StoryResult, "code" | "issues">;
+  result: Pick<StoryResult, "code" | "issues" | "framePage">;
   /** The run of Storybook of the preview. Null opens the check again. */
   run: number | null;
   /** The reviewer ran the check, and did not only open the preview. */
@@ -209,6 +209,7 @@ export function createReportQueue(
       if (!next) return;
       const { item, review, batch, run } = next;
       for (const report of batch) waiting.delete(nameOf(report));
+      const pages = batch.flatMap(({ result }) => result.framePage ?? []);
       const outcome = await act(
         {
           type: "report-checks",
@@ -221,6 +222,7 @@ export function createReportQueue(
           })),
         },
         run ?? undefined,
+        run !== null && pages.length > 0 ? Math.min(...pages) : undefined,
       );
       const now = outcome.state;
       if (!outcome.ok) {

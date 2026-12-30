@@ -58,6 +58,7 @@ export interface Preview {
   code: string | null;
   /** False when Storybook shows an error, or nothing at all. */
   hasRendered: boolean;
+  framePage?: number;
 }
 
 /** What Storybook found in a story with its original props. */
@@ -70,6 +71,7 @@ export interface StoryResult {
   issues: CheckIssue[];
   /** The Storybook has no accessibility addon. */
   isAxeMissing: boolean;
+  framePage?: number;
 }
 
 /**
@@ -206,6 +208,8 @@ function StoryPages({
   const [rendered, setRendered] = useState<string | null>(null);
   /** Set when a render ends, and null from the start of the next one. */
   const [preview, setPreview] = useState<Preview | null>(null);
+  const proofPage = useRef<number | undefined>(undefined);
+  const pendingResult = useRef<StoryResult | null>(null);
   const shown = useRef(storyId);
   /** Props that were sent for each story, to reset those that are gone. */
   const sent = useRef(new Map<string, Set<string>>());
@@ -245,6 +249,7 @@ function StoryPages({
   }
   function begin() {
     failures.current = [];
+    pendingResult.current = null;
     setPreview(null);
   }
   /** What the page shows says nothing about the code now. */
@@ -260,7 +265,9 @@ function StoryPages({
       isAxeOff: skipsAxe.current || addon.current?.isOff === true,
       isAxeInstalled: !isAxeMissing,
     });
-    onResult({ storyId, run, code, issues, isAxeMissing });
+    const result = { storyId, run, code, issues, isAxeMissing };
+    if (proofPage.current === undefined) pendingResult.current = result;
+    else onResult({ ...result, framePage: proofPage.current });
   }
   function markRendered() {
     clearTimeout(retry.current);
@@ -271,6 +278,7 @@ function StoryPages({
       setPreview({
         ...{ storyId, run },
         code,
+        framePage: proofPage.current,
         // A story whose play function failed is still on the page.
         hasRendered: failures.current.every(({ rule }) => rule !== "error"),
       });
@@ -335,6 +343,16 @@ function StoryPages({
         if (viewMode === "story" && message.storyId === storyId)
           finish(message.issues);
         break;
+      case "proof-page":
+        proofPage.current = message.page;
+        setPreview(
+          (before) => before && { ...before, framePage: message.page },
+        );
+        if (pendingResult.current && !isEdited() && !isStale()) {
+          onResult({ ...pendingResult.current, framePage: message.page });
+          pendingResult.current = null;
+        }
+        break;
       case "ready":
         askTools();
         if (rendered === storyId) askFrame({ type: "watch-content" });
@@ -373,6 +391,7 @@ function StoryPages({
     replacing.current = 0;
     sent.current.clear();
     edited.current.clear();
+    proofPage.current = undefined;
     begin();
     // Storybook reloads its page when another story interrupts a render. A page
     // that opened at the first story again would be interrupted again.

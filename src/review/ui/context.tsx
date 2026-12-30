@@ -48,11 +48,15 @@ export function useAction(): {
   const [isRunning, setRunning] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const open = useRef(0);
-  async function run(action: StudioAction, previewRun?: number) {
+  async function run(
+    action: StudioAction,
+    previewRun?: number,
+    framePage?: number,
+  ) {
     open.current += 1;
     setRunning(true);
     setFailure(null);
-    const outcome = await act(action, previewRun);
+    const outcome = await act(action, previewRun, framePage);
     open.current -= 1;
     setRunning(open.current > 0);
     if (!outcome.ok) setFailure(outcome);

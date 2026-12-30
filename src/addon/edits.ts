@@ -20,10 +20,8 @@ import {
   readText,
   stampOf,
 } from "./preview-files";
-import { type BuilderAnswer, createSettler, sourceIn } from "./settle";
+import { type BuilderAnswer, createSettler } from "./settle";
 import { canTakeOver } from "./takeover";
-
-export { sourceIn };
 
 export type FileEvent = "add" | "change" | "unlink";
 
@@ -51,7 +49,7 @@ export interface EditsOptions {
   extensions: () => readonly string[];
   /** Pairs of draft and approved folders that are never takeover rivals. */
   separateFolders?: readonly (readonly [string, string])[];
-  ask: (address: string) => Promise<BuilderAnswer>;
+  ask: (address: string, signal: AbortSignal) => Promise<BuilderAnswer>;
   tell: (edit: Edit) => void;
   /**
    * Starts Storybook again. It may still return. After a package changed, the
@@ -60,6 +58,7 @@ export interface EditsOptions {
   restart: (reason: string, because: "file" | "package", file?: string) => void;
   installed?: InstalledPackages;
   settings?: ReturnType<typeof createSettingsCheck>;
+  start?: ReturnType<typeof snapshotPaths>;
   waitMs?: number;
 }
 
@@ -90,15 +89,11 @@ export function createEdits({
   restart,
   installed = createInstalledPackages({ root }),
   settings = createSettingsCheck(root),
+  start = snapshotPaths(root),
   waitMs = WATCHER_WAIT_MS,
 }: EditsOptions): Edits {
   /** The state of a file that the builder reported through its watcher. */
-  const known = new Map<
-    string,
-    { stamp: string | undefined; look: number; wasLoaded: boolean }
-  >();
-  /** Loaded files verified to match what the builder serves before any watcher report. */
-  const verified = new Set<string>();
+  const known = new Map<string, { stamp: string | undefined; look: number }>();
   /** Counts what the builder said, so a preview knows what came after it. */
   let looks = 0;
   /** The names in each watched folder, keyed by `pathKey`. */
@@ -118,11 +113,10 @@ export function createEdits({
   let isRestarting = false;
 
   const stat = (path: string) => statSync(path, { throwIfNoEntry: false });
-  function remember(file: string, wasLoaded: boolean) {
+  function remember(file: string) {
     known.set(pathKey(file), {
       stamp: stampOf(file),
       look: (looks += 1),
-      wasLoaded,
     });
   }
   function namesIn(folder: string): Set<string> {
@@ -171,7 +165,6 @@ export function createEdits({
   ) {
     if (isRestarting) return;
     isRestarting = true;
-    settler.abortAll();
     restart(
       reason,
       because,
@@ -198,12 +191,9 @@ export function createEdits({
     files,
     ask,
     waitMs,
-    canBeOlder(file) {
-      const earliest = files.earliestAskedAt();
-      return earliest > 0 && (stat(file)?.ctimeMs ?? 0) >= earliest - CLOCK_MS;
-    },
+    ...start,
     isRestarting: () => isRestarting,
-    onRestart: restartFor,
+    onRestart: (reason, file) => restartFor(reason, "file", file),
   });
 
   function snapshotFolder(folder: string) {
@@ -428,13 +418,13 @@ export function createEdits({
       restartFor(`${fromRoot(root, file)} changed.`, "file", file);
       return;
     }
-    remember(file, matched.length > 0);
-    for (const one of matched)
-      if (pathKey(one) !== pathKey(file)) remember(one, true);
-    if (matched.length > 0) {
-      announce(file);
-      for (const one of matched) settler.start(one);
-    } else if (event !== "add") announce(file);
+    remember(file);
+    if (matched.length === 0) settler.notice(file, event);
+    for (const one of matched) {
+      if (pathKey(one) !== pathKey(file)) remember(one);
+      settler.notice(one, event);
+    }
+    if (matched.length > 0 || event !== "add") announce(file);
     if (basename(file) === "package.json") {
       if (packageStatus(file) === "changed")
         restartFor(`${fromRoot(root, file)} changed.`, "file", file);
@@ -450,43 +440,28 @@ export function createEdits({
     else if (!files.has(file)) lookAtNew(file);
   }
 
-  async function open(): Promise<number | null> {
+  async function waitForEdits(): Promise<void> {
     const setting = settings.changed();
     if (setting !== undefined)
       restartFor(`${fromRoot(root, setting)} changed.`, "file", setting);
     await waitForPackages();
-    if (isRestarting) return null;
+    if (isRestarting) return;
     const start = Date.now();
     const startLook = looks;
     const waiting = new Map<string, string>();
     /** Those of them that have other bytes than the builder last gave. */
     const edited = new Set<string>();
-    const earliest = files.earliestAskedAt();
     for (const file of files.all()) {
       const key = pathKey(file);
-      const stamp = stampOf(file);
       const last = known.get(key);
       const baseline =
         last === undefined ? files.firstStampOf(file) : last.stamp;
-      if (stamp !== baseline) {
-        if (settler.hasChangedBytes(file)) {
-          waiting.set(key, file);
-          edited.add(key);
-        }
-        continue;
-      }
-      if (!last?.wasLoaded && !verified.has(key)) {
-        const found = stat(file);
-        if (
-          earliest > 0 &&
-          found !== undefined &&
-          found.ctimeMs >= earliest - CLOCK_MS
-        ) {
-          if (await settler.verify(file)) verified.add(key);
-          else waiting.set(key, file);
-        } else {
-          verified.add(key);
-        }
+      if (
+        settler.hasChanged(file) &&
+        (last === undefined || stampOf(file) !== baseline)
+      ) {
+        waiting.set(key, file);
+        edited.add(key);
       }
     }
     const watched = new Map<string, string>();
@@ -511,18 +486,31 @@ export function createEdits({
       (known.get(key)?.look ?? 0) > startLook ||
       (stampOf(file) === undefined && !files.has(file)) ||
       // The watcher can report two writes in a row once, before the last one.
-      (edited.has(key) && !settler.hasChangedBytes(file));
+      (edited.has(key) && !settler.hasChanged(file));
     while (!isRestarting) {
       for (const [key, file] of waiting)
         if (isDone(key, file)) waiting.delete(key);
       if (waiting.size === 0) break;
       if (Date.now() - start > waitMs) {
         const [file = ""] = waiting.values();
-        restartFor(`The watcher did not see ${fromRoot(root, file)}.`);
+        restartFor(
+          `The watcher did not see ${fromRoot(root, file)}.`,
+          "file",
+          file,
+        );
       } else await sleep(LOOK_MS);
     }
+    if (isRestarting) return;
+    settler.recheck();
     await settler.waitAll();
-    if (isRestarting) return null;
+  }
+
+  async function open(): Promise<number | null> {
+    do {
+      await waitForEdits();
+      if (isRestarting) return null;
+      // A file can change while another address is still being proven.
+    } while (files.all().some(settler.hasChanged));
     return revision;
   }
 
@@ -612,6 +600,42 @@ export function createSettingsCheck(root: string) {
       return [...new Set([...before.keys(), ...current.keys()])].find(
         (file) => before.get(file) !== current.get(file),
       );
+    },
+  };
+}
+
+/** Records the names that already existed before the builder could load files. */
+export function snapshotPaths(root: string, startedAt = Date.now()) {
+  const folders = new Map<string, ReadonlySet<string>>();
+  const open = [pathOf(root)];
+  for (const folder of open) {
+    if (folders.size >= MAX_SCAN_FILES) break;
+    try {
+      const entries = readdirSync(folder, { withFileTypes: true });
+      folders.set(
+        pathKey(folder),
+        new Set(entries.map(({ name }) => pathKey(name))),
+      );
+      for (const entry of entries)
+        if (entry.isDirectory() && !IGNORED_FOLDERS.has(entry.name))
+          open.push(pathOf(folder, entry.name));
+    } catch {
+      // Nothing about a directory we could not read proves that a path is new.
+    }
+  }
+
+  return {
+    startedAt,
+    isNew(file: string) {
+      for (let child = pathOf(file); ;) {
+        const name = basename(child);
+        if (IGNORED_FOLDERS.has(name)) return false;
+        const parent = pathOf(dirname(child));
+        if (parent === child) return false;
+        const names = folders.get(pathKey(parent));
+        if (names) return !names.has(pathKey(name));
+        child = parent;
+      }
     },
   };
 }

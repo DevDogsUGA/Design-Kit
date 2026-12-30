@@ -17,6 +17,7 @@ import {
 } from "../contract";
 import {
   type ReviewProject,
+  PROOF_PAGE_HEADER,
   RUN_HEADER,
   type StorybookState,
   type StudioProject,
@@ -212,6 +213,7 @@ export type Outcome =
 export type Act = (
   action: StudioAction,
   previewRun?: number,
+  framePage?: number,
 ) => Promise<Outcome>;
 
 function isState(value: unknown): value is ReviewState {
@@ -227,6 +229,7 @@ function isState(value: unknown): value is ReviewState {
 async function post(
   action: StudioAction,
   run: number | null,
+  framePage?: number,
 ): Promise<{
   outcome: Outcome;
   state: ReviewState | null;
@@ -234,11 +237,12 @@ async function post(
   let body: unknown;
   let status: number;
   try {
-    ({ status, body } = await sendJson(
-      `${PRIVATE_FOLDER}/review`,
-      action,
-      run === null ? {} : { [RUN_HEADER]: String(run) },
-    ));
+    ({ status, body } = await sendJson(`${PRIVATE_FOLDER}/review`, action, {
+      ...(run === null ? {} : { [RUN_HEADER]: String(run) }),
+      ...(framePage === undefined
+        ? {}
+        : { [PROOF_PAGE_HEADER]: String(framePage) }),
+    }));
   } catch (error) {
     return { outcome: { ok: false, error: messageOf(error) }, state: null };
   }
@@ -271,12 +275,24 @@ async function post(
 /** Runs actions in order, stamping each with the Storybook run at call time. */
 export function createActionQueue<T>(
   readRun: () => number | null,
-  send: (action: StudioAction, run: number | null) => Promise<T>,
-): (action: StudioAction, previewRun?: number) => Promise<T> {
+  send: (
+    action: StudioAction,
+    run: number | null,
+    framePage?: number,
+  ) => Promise<T>,
+): (
+  action: StudioAction,
+  previewRun?: number,
+  framePage?: number,
+) => Promise<T> {
   let last: Promise<unknown> = Promise.resolve();
-  return (action, previewRun) => {
+  return (action, previewRun, framePage) => {
     const atRun = previewRun ?? readRun();
-    const answer = last.then(() => send(action, atRun));
+    const answer = last.then(() =>
+      framePage === undefined
+        ? send(action, atRun)
+        : send(action, atRun, framePage),
+    );
     // An approval can take a minute, so nothing waits for it.
     if (action.type !== "approve") last = answer;
     return answer;
@@ -324,8 +340,12 @@ export function useReview(run: RefObject<number | null>): {
   );
   const refresh = usePolling(load, REVIEW_MS);
   const act = useCallback<Act>(
-    async (action, previewRun) => {
-      const { outcome, state: next } = await enqueue(action, previewRun);
+    async (action, previewRun, framePage) => {
+      const { outcome, state: next } = await enqueue(
+        action,
+        previewRun,
+        framePage,
+      );
       finished.current += 1;
       // Of two actions at once, the older state can arrive last.
       if (next && next.revision >= (revision.current ?? 0)) take(next);

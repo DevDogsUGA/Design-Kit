@@ -25,7 +25,7 @@ export interface StorybookLink {
   readIndex: () => Promise<unknown>;
   /** False for the number of older previews, because they can show old code. */
   isCurrent: (run: string | undefined) => boolean;
-  prove: (run: string | undefined) => Promise<boolean>;
+  prove: (run: string | undefined, framePage?: string) => Promise<boolean>;
 }
 
 type Answer =
@@ -126,7 +126,7 @@ export function createStorybookLink({
     readIndex: async () =>
       isStarting && index.kind === "answer" ? index.value : ask(INDEX),
     isCurrent,
-    async prove(given) {
+    async prove(given, framePage) {
       if (!origin || !isCurrent(given)) return false;
       const before = run;
       const answer = await askOnce(origin, REVIEW_PROOF_PATH).catch(() => null);
@@ -136,7 +136,9 @@ export function createStorybookLink({
         typeof data === "object" &&
         data !== null &&
         "ok" in data &&
-        data.ok === true
+        data.ok === true &&
+        (framePage === undefined ||
+          ("page" in data && String(data.page) === framePage))
       );
     },
   };

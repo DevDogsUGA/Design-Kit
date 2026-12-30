@@ -166,10 +166,6 @@ export interface PreviewFiles {
   earliestAskedAt: () => number;
   /** The stamp of the file when a preview first asked for it. */
   firstStampOf: (file: string) => string | undefined;
-  /** The bytes of the file when a preview first asked for it. */
-  firstBytesOf: (file: string) => Buffer | null;
-  /** The text of a script at that time. */
-  firstTextOf: (file: string) => string | null;
   all: () => string[];
   /** Existing folders targeted by configured aliases. */
   aliasFolders: () => string[];
@@ -194,8 +190,6 @@ export function createPreviewFiles(
     {
       at: number;
       stamp: string | undefined;
-      bytes: Buffer | null;
-      text: string | null;
     }
   >();
   /** The files that a sheet imports, for the time of the sheet. */
@@ -225,10 +219,7 @@ export function createPreviewFiles(
     const at = Date.now();
     if (earliest === 0) earliest = at;
     const stamp = stampOf(file);
-    const bytes = readBytes(file);
-    const text =
-      isScript(file) && bytes !== null ? bytes.toString("utf8") : null;
-    firstAsked.set(key, { at, stamp, bytes, text });
+    firstAsked.set(key, { at, stamp });
     return key;
   }
 
@@ -453,8 +444,6 @@ export function createPreviewFiles(
     firstAskedAt: (file) => lookupFirst(file)?.at ?? 0,
     earliestAskedAt: () => earliest,
     firstStampOf: (file) => lookupFirst(file)?.stamp,
-    firstBytesOf: (file) => lookupFirst(file)?.bytes ?? null,
-    firstTextOf: (file) => lookupFirst(file)?.text ?? null,
     all() {
       const keys = new Set([...addresses.keys(), ...imported().keys()]);
       return [...keys].flatMap((key) => {

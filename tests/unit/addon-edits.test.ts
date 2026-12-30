@@ -16,9 +16,9 @@ import { createServer, type Plugin, type ViteDevServer } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createEdits,
+  snapshotPaths,
   type Edits,
   type FileEvent,
-  sourceIn,
 } from "../../src/addon/edits";
 import {
   createPreviewFiles,
@@ -44,7 +44,12 @@ afterEach(async () => {
 async function start({
   plugins = [],
   waitMs = 3000,
-}: { plugins?: Plugin[]; waitMs?: number } = {}) {
+  initial = {},
+}: {
+  plugins?: Plugin[];
+  waitMs?: number;
+  initial?: Record<string, string>;
+} = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-pages-")));
   const write = (name: string, text: string) => {
     mkdirSync(dirname(join(root, name)), { recursive: true });
@@ -56,6 +61,7 @@ async function start({
   write("src/app.css", '@import "./parts/tokens.css"; a { color: red }');
   write("src/parts/tokens.css", "b { color: red }");
   write("notes.md", "Nothing");
+  for (const [name, text] of Object.entries(initial)) write(name, text);
   // A file from just before the first page looks new to the second one.
   const before = new Date(Date.now() - 60_000);
   for (const name of readdirSync(root, { recursive: true, encoding: "utf8" }))
@@ -71,6 +77,7 @@ async function start({
   const restarts: string[] = [];
   const asked: string[] = [];
   async function boot() {
+    const start = snapshotPaths(root);
     server = await createServer({
       root,
       configFile: false,
@@ -98,7 +105,7 @@ async function start({
     isStopped = false;
     const current = server;
     edits = createEdits({
-      ...{ root, files, waitMs },
+      ...{ root, files, start, waitMs },
       extensions: () => listExtensions(),
       ask: (address) =>
         serve(current, address).catch((error: unknown) => {
@@ -311,9 +318,10 @@ describe("an edit", () => {
     expect(await Promise.all([openA, openB])).toEqual([null, null]);
     expect(app.restarts).toEqual(["The watcher did not see src/other.js."]);
   });
-  it("waits past 2 seconds for slow plugins on CSS, JSON, rewritten scripts, and rapid edits", async () => {
+  it("restarts before a slow transform answers and shows every edit after the restart", async () => {
     const app = await start({
       waitMs: 6000,
+      initial: { "src/data.json": '{"v": 0}' },
       plugins: [
         {
           name: "slow-and-rewrite",
@@ -336,7 +344,6 @@ describe("an edit", () => {
         },
       ],
     });
-    app.write("src/data.json", '{"v": 0}');
     await app.open();
     await app.load("/src/data.json");
     await later(100);
@@ -347,17 +354,16 @@ describe("an edit", () => {
     app.see("change", "src/data.json");
     app.write("src/other.js", 'export const word = "v1";');
     app.see("change", "src/other.js");
-    await later(50);
-    app.write("src/other.js", 'export const word = "v2";');
-    app.see("change", "src/other.js");
-
-    expect(await app.open()).not.toBeNull();
+    const started = performance.now();
+    expect(await app.open()).toBeNull();
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(app.restarts).toHaveLength(1);
+    expect(await app.openAfterRestart()).not.toBeNull();
     expect(await app.load("/src/app.css")).toContain("blue");
     expect(await app.load("/src/data.json")).toContain("1");
-    expect(await app.load("/src/other.js")).toContain('"v2"');
-    expect(app.restarts).toEqual([]);
+    expect(await app.load("/src/other.js")).toContain('"v1"');
   }, 15_000);
-  it("does not restart on unchanged bytes or a comment edit that keeps the same output", async () => {
+  it("restarts when a touch or a comment leaves the served answer unchanged", async () => {
     const app = await start({
       waitMs: 300,
       plugins: [
@@ -386,14 +392,13 @@ describe("an edit", () => {
     // Same bytes, newer mtime/ctime (like touch or save without edits).
     const same = readFileSync(join(app.root, "src/parts/tokens.css"), "utf8");
     app.write("src/parts/tokens.css", same);
-    expect(await app.open()).not.toBeNull();
     app.see("change", "src/parts/tokens.css");
-    expect(await app.open()).not.toBeNull();
-    // Comment edit in rewritten script changes bytes but keeps transformed output identical.
+    expect(await app.open()).toBeNull();
+    expect(await app.openAfterRestart()).not.toBeNull();
     app.write("src/other.js", "export {}; // comment only");
     app.see("change", "src/other.js");
-    expect(await app.open()).not.toBeNull();
-    expect(app.restarts).toEqual([]);
+    expect(await app.open()).toBeNull();
+    expect(app.restarts).toHaveLength(2);
   });
   it("restarts when an intermediate answer changes but a fresh answer is unavailable", async () => {
     const app = await start({ waitMs: 300 });
@@ -511,16 +516,13 @@ describe("an edit", () => {
     expect(app.restarts).toEqual([]);
   });
   it("catches an edit made after Vite pre-transformed a static import and before its first request", async () => {
-    const app = await start({ waitMs: 300 });
-    app.write(
-      "src/entry.js",
-      'import { b } from "./pre.js"; export const a = b;\n',
-    );
-    app.write("src/pre.js", 'export const b = "v0";\n');
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(join(app.root, "src/entry.js"), old, old);
-    utimesSync(join(app.root, "src/pre.js"), old, old);
-    await later(150);
+    const app = await start({
+      waitMs: 300,
+      initial: {
+        "src/entry.js": 'import { b } from "./pre.js"; export const a = b;\n',
+        "src/pre.js": 'export const b = "v0";\n',
+      },
+    });
     await app.open();
     // Loading entry.js causes Vite 8 to pre-transform pre.js with v0.
     await app.load("/src/entry.js");
@@ -530,10 +532,11 @@ describe("an edit", () => {
     await app.load("/src/pre.js");
     // The next preview must not serve cached v0.
     expect(await app.open()).toBeNull();
-    expect(app.restarts).toEqual(["The watcher did not see src/pre.js."]);
+    expect(app.restarts).toEqual(["The builder keeps the old src/pre.js."]);
   });
   it("asks each address at most once at a time across concurrent opens", async () => {
     const app = await start({
+      initial: { "src/data.json": '{"v": 0}' },
       plugins: [
         {
           name: "slow-css",
@@ -544,7 +547,6 @@ describe("an edit", () => {
         },
       ],
     });
-    app.write("src/data.json", '{"v": 0}');
     await app.open();
     await app.load("/src/data.json");
     app.asked.length = 0;
@@ -552,7 +554,7 @@ describe("an edit", () => {
     await later(150);
     expect(app.asked.length).toBeLessThanOrEqual(4);
   });
-  it("drops the probe of a superseded settle after its pending answer", async () => {
+  it("accepts the raw final file without a fresh probe after a superseded answer", async () => {
     const app = await start();
     const file = join(app.root, "src/other.js");
     const files = createPreviewFiles(app.root, () => []);
@@ -585,7 +587,7 @@ describe("an edit", () => {
     reply("export {};");
 
     expect(await edits.open()).toBe(2);
-    expect(probes).toBe(1);
+    expect(probes).toBe(0);
     expect(restarts).toEqual([]);
   });
 
@@ -716,9 +718,12 @@ describe("a new file that takes over an import", () => {
     expect(next).toMatchObject({ palette: "first/palette.js" });
   });
   it("counts too when it is a folder with an index file", async () => {
-    const app = await start();
-    app.write("src/other.js", 'import "./part";');
-    app.write("src/part.jsx", "export {};");
+    const app = await start({
+      initial: {
+        "src/other.js": 'import "./part";',
+        "src/part.jsx": "export {};",
+      },
+    });
     await later(150);
     await app.open();
     await app.load("/src/part.jsx");
@@ -740,11 +745,9 @@ describe("a new file that takes over an import", () => {
     expect(app.restarts).toEqual(["first/palette.js is gone."]);
   });
   it("restarts when a nested directory with a rival is added before the watcher reports it", async () => {
-    const app = await start();
-    app.write("src/ui/card.tsx", "export const x = 1;");
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(join(app.root, "src/ui/card.tsx"), old, old);
-    await later(150);
+    const app = await start({
+      initial: { "src/ui/card.tsx": "export const x = 1;" },
+    });
     await app.open();
     await app.load("/src/ui/card.tsx");
     await app.open();
@@ -776,7 +779,7 @@ describe("a new file that takes over an import", () => {
       root,
       files,
       extensions: () => listExtensions(),
-      ask: async () => null,
+      ask: async () => readFileSync(join(root, "src/palette/index.js"), "utf8"),
       tell: () => {},
       restart: (reason) => restarts.push(reason),
     });
@@ -995,20 +998,5 @@ describe("fileAtAddress", () => {
     expect(pathKey("/app/src/Card.tsx", "linux")).not.toBe(
       pathKey("/app/src/card.tsx", "linux"),
     );
-  });
-});
-
-describe("sourceIn", () => {
-  it("reads the text of the file from Vite's own answer", async () => {
-    const app = await start();
-    await app.open();
-    const text = readFileSync(join(app.root, "src/other.js"), "utf8");
-    const map = { sourcesContent: [text] };
-    const data = Buffer.from(JSON.stringify(map)).toString("base64");
-    const start_ = "//# sourceMappingURL=data:application/json;";
-    expect(sourceIn(`a\n${start_}base64,${data}`)).toBe(text);
-    expect(sourceIn(`a\n${start_}charset=utf-8;base64,${data}\n`)).toBe(text);
-    expect(sourceIn("a")).toBeNull();
-    expect(sourceIn(`a\n${start_}base64,AAAA`)).toBeNull();
   });
 });

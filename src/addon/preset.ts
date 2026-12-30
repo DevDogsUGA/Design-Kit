@@ -38,9 +38,13 @@ import {
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
-  WATCHER_WAIT_MS,
 } from "../storybook/review-settings";
-import { createEdits, createSettingsCheck, type Edits } from "./edits";
+import {
+  createEdits,
+  createSettingsCheck,
+  snapshotPaths,
+  type Edits,
+} from "./edits";
 import { createInstalledPackages } from "./installed";
 import {
   type Alias,
@@ -196,7 +200,7 @@ export async function previewHead(
   const frame = `<script defer vite-ignore src="./${FOLDER}/frame.iife.js" data-origin="${escapeText(use.origin)}"></script>`;
   if (use.kind === "review") {
     const page = await (await following)?.edits.open();
-    prepare?.ready();
+    if (page !== null) prepare?.ready();
     return `<script>performance.setResourceTimingBufferSize(100000)</script>\n${head ?? ""}\n${frame.replace(" src=", ` ${PAGE_ATTRIBUTE}="${page ?? 0}" src=`)}`;
   }
   return [
@@ -221,12 +225,15 @@ export function experimental_devServer(
 ): Server {
   if (readUse().kind !== "review") return app;
   stopWithReview();
-  const packages = preparePackages(process.cwd());
+  const root = process.cwd();
+  const start = snapshotPaths(root, performance.timeOrigin);
+  const packages = preparePackages(root);
   prepare = packages;
   following = followEdits(
     options,
     packages.installed,
-    createSettingsCheck(process.cwd()),
+    createSettingsCheck(root),
+    start,
   );
   let files: PreviewFiles | null = null;
   following.then(
@@ -254,11 +261,13 @@ export function experimental_devServer(
       return;
     }
     if (pathname === REVIEW_PROOF_PATH) {
-      void following?.then(
-        ({ edits }) =>
-          sendJson(response, 200, { ok: edits.lookAtPackages() === "same" }),
-        () => sendJson(response, 200, { ok: false }),
-      );
+      void following
+        ?.then(async ({ edits }) => {
+          const page =
+            edits.lookAtPackages() === "same" ? await edits.open() : null;
+          sendJson(response, 200, { ok: page !== null, page });
+        })
+        .catch(() => sendJson(response, 200, { ok: false }));
       return;
     }
     if (pathname === EDITS_PATH) {
@@ -286,6 +295,7 @@ async function followEdits(
   options: PresetOptions,
   installed: ReturnType<typeof createInstalledPackages>,
   settings: ReturnType<typeof createSettingsCheck>,
+  start: ReturnType<typeof snapshotPaths>,
 ) {
   const adapter = await findAdapter(options);
   const { projectRoot, alias } = await adapter.getResolveConfig();
@@ -294,16 +304,16 @@ async function followEdits(
   const files = createPreviewFiles(root, () => aliases);
   const separateFolders = readSeparateFolders(root);
   const edits = createEdits({
-    ...{ root, files, separateFolders, installed, settings },
+    ...{ root, files, separateFolders, installed, settings, start },
     extensions: () => extensions,
     tell: (edit) => channel?.emit(EDIT_EVENT, edit),
-    async ask(address) {
+    async ask(address, signal) {
       try {
         const response = await fetch(
           `http://127.0.0.1:${options.port}${address}`,
           {
             headers: { [OWN_HEADER]: "1" },
-            signal: AbortSignal.timeout(WATCHER_WAIT_MS),
+            signal,
           },
         );
         if (response.ok) return await response.text();

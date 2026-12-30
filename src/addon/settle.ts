@@ -1,100 +1,45 @@
-/**
- * Waits until the dev builder serves the new bytes of an edited file, or
- * restarts Storybook when nothing shows that it does.
- *
- * Two answers of the builder that agree are no proof, because a plugin can give
- * the old text to both. So this keeps what the builder answered for the code of
- * before, and an edit has arrived only when the answer is another one.
- */
-import { extname } from "node:path";
+/** Keeps the answer at the normal address and the files it was proven for. */
+import { statSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  fileAtAddress,
   fromRoot,
-  isScript,
   pathKey,
   type PreviewFiles,
   readBytes,
+  stampOf,
 } from "./preview-files";
-import { isSameCode } from "./same-code";
 
 const LOOK_MS = 25;
-/** The longest time between two answers from a new address. */
-const FRESH_MS = 800;
-/**
- * How long an answer has to stay after several edits at once, because it can be
- * about one of the earlier ones.
- */
-const QUIET_MS = 1000;
-/** Requests at the same time for the answers of before an edit. */
-const LEARNERS = 6;
-const FRESH_PARAM = "__design_kit_check";
-const SOURCE_MAP_TAIL =
-  /\r?\n?\/\/# sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,[\w+/=]+\s*$/;
+/** A Tailwind class took 113 ms to show in the fixture. */
+const REPLY_MS = 1000;
+const COMPARE = "__design_kit_check=1";
+const MAP_TAIL =
+  /\r?\n?\/\/[#@] sourceMappingURL=[^\r\n]*\s*$|\s*\/\*[#@] sourceMappingURL=[^*]*\*\/\s*$/;
 
-/** Null means the builder did not answer. A status means it answered with an error. */
+/** Null means the builder gave no answer. */
 export type BuilderAnswer = string | { status: number } | null;
 type Answer = Exclude<BuilderAnswer, null>;
-type Sources = ReadonlyMap<string, Buffer | null>;
+type FileEvent = "add" | "change" | "unlink";
 
-/** What the builder answered for an address while its files had these bytes. */
-interface Confirmed {
+interface FileVersion {
+  stamp: string | undefined;
+  bytes: Buffer | null;
+  number: number;
+  /** The watcher can report the same write that a disk read already found. */
+  awaitsNotice: boolean;
+  sawAdd: boolean;
+}
+
+interface Proof {
+  files: Map<string, number>;
   answer: Answer;
-  /** Null when the answer can be of older bytes. */
-  sources: Sources | null;
-  /** False when a new address gives another answer for the same bytes. */
-  isComparable: boolean;
+  comparable: boolean;
 }
 
-interface AddressState {
-  confirmed: Confirmed | null;
-  /** What the files had when a preview first asked for the address. */
-  noted: Sources;
-  learning: Promise<void> | null;
-  /** What the files had since the confirmed answer. */
-  versions: { last: Sources | null; hasEmpty: boolean; count: number };
-}
-
-/** What one wait knows about one address. */
-interface Look {
-  served: string | null;
-  /** When the served answer began to be this one. */
-  since: number;
-  /** How many looks in a row gave it. */
-  count: number;
-  fresh: { query: string; body: Answer; served: string; at: number } | null;
-  pauseMs: number;
-}
-
-type Verdict = "current" | "waiting" | "unclear";
-
-export interface SettlerOptions {
-  root: string;
-  files: PreviewFiles;
-  ask: (address: string) => Promise<BuilderAnswer>;
-  waitMs: number;
-  /** A file can have changed after the builder read it for an import. */
-  canBeOlder: (file: string) => boolean;
-  isRestarting: () => boolean;
-  onRestart: (reason: string) => void;
-}
-
-export interface Settler {
-  /** Remembers the answer for a new address, for the edits that come later. */
-  learn: (address: string) => void;
-  /**
-   * Checks whether the builder serves the current disk content for a file that
-   * may have been pre-transformed before its first preview request.
-   */
-  verify: (file: string) => Promise<boolean>;
-  /** True when the bytes on disk differ from the last confirmed bytes. */
-  hasChangedBytes: (file: string) => boolean;
-  /** Starts waiting for `file` to settle, cancelling any older settle for it. */
-  start: (file: string) => void;
-  /** Waits until all active settle loops finish. */
-  waitAll: () => Promise<void>;
-  /** Stops all active settle loops when Storybook restarts. */
-  abortAll: () => void;
+interface Address {
+  url: string;
+  proof?: Proof;
+  running?: Promise<void>;
 }
 
 export function createSettler({
@@ -102,485 +47,292 @@ export function createSettler({
   files,
   ask,
   waitMs,
-  canBeOlder,
+  startedAt,
+  isNew,
   isRestarting,
   onRestart,
-}: SettlerOptions): Settler {
-  /** Deduplicates concurrent requests to the same address. */
-  const inFlight = new Map<string, Promise<BuilderAnswer>>();
-  /** Last confirmed disk bytes for each file. */
-  const confirmedBytes = new Map<string, Buffer | null>();
-  const states = new Map<string, AddressState>();
-  /** Active settle loop per file, so a newer edit cancels the older one. */
-  const settling = new Map<
-    string,
-    {
-      controller: AbortController;
-      done: Promise<void>;
-      bytes: Buffer | null;
-    }
-  >();
-  let freshCounter = 0;
+}: {
+  root: string;
+  files: PreviewFiles;
+  ask: (address: string, signal: AbortSignal) => Promise<BuilderAnswer>;
+  waitMs: number;
+  startedAt: number;
+  isNew: (file: string) => boolean;
+  isRestarting: () => boolean;
+  onRestart: (reason: string, file?: string) => void;
+}) {
+  const addresses = new Map<string, Address>();
+  const versions = new Map<string, FileVersion>();
+  const replyMs = Math.min(waitMs, REPLY_MS);
 
-  /**
-   * Some transforms match the name at the very end of the address. Vite decodes
-   * the query in its answer, so a name that needs encoding gives only its
-   * extension.
-   */
-  function nextQuery(address: string): string {
-    const name = address.split("?")[0]?.split("/").at(-1) ?? "";
-    const end = /^[\w.-]+$/.test(name) ? `-${name}` : extname(name);
-    return `${FRESH_PARAM}=${(freshCounter += 1)}${end}`;
-  }
-
-  function askOnce(address: string): Promise<BuilderAnswer> {
-    const running = inFlight.get(address);
-    if (running) return running;
-    const done = Promise.resolve()
-      .then(() => ask(address))
-      .catch(() => null)
-      .finally(() => {
-        if (inFlight.get(address) === done) inFlight.delete(address);
-      });
-    inFlight.set(address, done);
-    return done;
-  }
-
-  function stateOf(address: string): AddressState {
-    let state = states.get(address);
-    if (state === undefined) {
-      state = {
-        ...{ confirmed: null, learning: null, noted: readSources(address) },
-        versions: { last: null, hasEmpty: false, count: 0 },
-      };
-      states.set(address, state);
-    }
-    return state;
-  }
-
-  const readSources = (address: string): Sources =>
-    new Map(
-      files.sourcesOf(address).map((file) => [pathKey(file), readBytes(file)]),
-    );
-
-  /** Counts each file that has other bytes than at the last look. */
-  function countVersions(state: AddressState, sources: Sources) {
-    const { versions, confirmed } = state;
-    const last = versions.last ?? confirmed?.sources ?? null;
-    versions.last = sources;
-    for (const [key, bytes] of sources) {
-      if (last?.has(key) && sameBytes(last.get(key) ?? null, bytes)) continue;
-      // Without the bytes of before, only the edit of now is known.
-      if (last === null && versions.count > 0) continue;
-      versions.count += 1;
-      if (bytes?.length === 0) versions.hasEmpty = true;
-    }
-  }
-
-  /** The answer itself shows the text of the file on the disk. */
-  function isOwnText(file: string, answer: Answer, bytes: Buffer | null) {
-    if (typeof answer !== "string" || bytes === null) return false;
-    const text = bytes.toString("utf8");
-    return answer === text || (isScript(file) && sourceIn(answer) === text);
-  }
-
-  // ---- The answers of before an edit
-
-  const waiting: (() => void)[] = [];
-  let learners = 0;
-  async function takeTurn<T>(work: () => Promise<T>): Promise<T> {
-    if (learners >= LEARNERS)
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    learners += 1;
-    try {
-      return await work();
-    } finally {
-      learners -= 1;
-      waiting.shift()?.();
-    }
-  }
-
-  async function learnOnce(address: string, state: AddressState) {
-    const file = fileAtAddress(root, address);
-    if (file === null || isRestarting()) return;
-    // After an edit, the answer can be of before it.
-    const sources = state.noted;
-    const isEdited = () =>
-      state.confirmed !== null || !areSame(readSources(address), sources);
-    if (isEdited()) return;
-    const served = await askOnce(address);
-    if (served === null || isEdited()) return;
-    if (isOwnText(file, served, readBytes(file))) {
-      state.confirmed = { answer: served, sources, isComparable: true };
-      return;
-    }
-    const query = nextQuery(address);
-    const fresh = await askOnce(withQuery(address, query));
-    if (fresh === null || isEdited()) return;
-    const isComparable = isSameAnswer(served, fresh, query);
-    const isOlder =
-      !isComparable &&
-      files.sourcesOf(address).some((source) => canBeOlder(source));
-    state.confirmed = isOlder
-      ? // The new address has the new text, so the other answer is an old one.
-        { answer: served, sources: null, isComparable: true }
-      : { answer: served, sources, isComparable };
-  }
-
-  function learnAt(address: string): Promise<void> {
-    const state = stateOf(address);
-    if (state.confirmed !== null) return Promise.resolve();
-    state.learning ??= takeTurn(() => learnOnce(address, state)).finally(() => {
-      state.learning = null;
-    });
-    return state.learning;
-  }
-
-  async function verify(file: string): Promise<boolean> {
-    const checks = await Promise.all(
-      files.addressesOf(file).map(async (address) => {
-        await learnAt(address);
-        const sources = stateOf(address).confirmed?.sources;
-        return sources != null && areSame(sources, readSources(address));
-      }),
-    );
-    return checks.every(Boolean);
-  }
-
-  // ---- The answers after an edit
-
-  function hasChangedBytes(file: string): boolean {
+  function observe(file: string, event?: FileEvent): FileVersion {
     const key = pathKey(file);
+    const stamp = stampOf(file);
     const bytes = readBytes(file);
-    const before = confirmedBytes.has(key)
-      ? (confirmedBytes.get(key) ?? null)
-      : files.firstBytesOf(file);
-    if (sameBytes(bytes, before)) return false;
-    // An edit of another sheet can have brought the new bytes of this one.
-    const addresses = files.addressesOf(file);
-    return !(
-      addresses.length > 0 &&
-      addresses.every((address) => {
-        const known = states.get(address)?.confirmed?.sources?.get(key);
-        return known !== undefined && sameBytes(known, bytes);
-      })
+    const before = versions.get(key);
+    if (!before) {
+      const fresh = isNew(file);
+      const number = fresh
+        ? event && event !== "add"
+          ? 2
+          : 1
+        : Number(event !== undefined);
+      const current = {
+        stamp,
+        bytes,
+        number,
+        awaitsNotice: fresh && event === undefined,
+        sawAdd: event === "add",
+      };
+      versions.set(key, current);
+      return current;
+    }
+    const differs = before.stamp !== stamp || !sameBytes(before.bytes, bytes);
+    if (!differs && event === undefined) return before;
+    const number = before.number + Number(differs || !before.awaitsNotice);
+    const current = {
+      stamp,
+      bytes,
+      number,
+      awaitsNotice: event === undefined,
+      sawAdd: before.sawAdd || event === "add",
+    };
+    versions.set(key, current);
+    return current;
+  }
+
+  const inputs = (url: string): Map<string, number> =>
+    new Map(files.sourcesOf(url).map((file) => [file, observe(file).number]));
+
+  const count = (
+    before: Map<string, number>,
+    next: Map<string, number>,
+  ): number => {
+    let changed = 0;
+    for (const [file, version] of before)
+      changed += (next.get(file) ?? observe(file).number) - version;
+    for (const [file, version] of next)
+      if (!before.has(file)) changed += unchanged(file, version) ? 0 : Infinity;
+    return changed;
+  };
+
+  const unchanged = (file: string, number: number) =>
+    number === 0 &&
+    (statSync(file, { throwIfNoEntry: false })?.ctimeMs ?? Infinity) <
+      startedAt;
+  const fromStart = (source: Map<string, number>) =>
+    [...source].every(([file, number]) => unchanged(file, number));
+
+  function newlyCreated(own: string, source: Map<string, number>): boolean {
+    return (
+      isNew(own) &&
+      [...source].every(([file, number]) =>
+        isNew(file)
+          ? number === 1 &&
+            versions.get(pathKey(file))?.sawAdd === true &&
+            hasFirstContent(file)
+          : unchanged(file, number),
+      )
     );
   }
 
-  /** The answer of a new address, which Vite reads from the disk. */
-  async function askFresh(
-    address: string,
-    served: string,
-    look: Look,
-  ): Promise<{ query: string; body: Answer } | null> {
-    const { fresh } = look;
-    if (
-      fresh !== null &&
-      fresh.served === served &&
-      Date.now() - fresh.at < look.pauseMs
-    )
-      return fresh;
-    if (fresh !== null && fresh.served === served)
-      look.pauseMs = Math.min(look.pauseMs * 2, FRESH_MS);
-    const query = nextQuery(address);
-    const at = Date.now();
-    const body = await askOnce(withQuery(address, query));
-    if (body === null) return null;
-    look.fresh = { query, body, served, at };
-    return look.fresh;
+  async function answerAt(url: string, until: number): Promise<BuilderAnswer> {
+    const signal = AbortSignal.timeout(Math.max(1, until - Date.now()));
+    return ask(url, signal).catch(() => null);
   }
 
-  async function checkAddress(
-    file: string,
-    address: string,
-    look: Look,
-    signal: AbortSignal,
-  ): Promise<Verdict> {
-    const state = stateOf(address);
-    const sources = readSources(address);
-    countVersions(state, sources);
-    const served = await askOnce(address);
-    if (signal.aborted || served === null) return "waiting";
-    const text = textOf(served);
-    if (look.served !== text)
-      Object.assign(look, { served: text, since: Date.now(), count: 0 });
-    look.count += 1;
-
-    const { confirmed, versions } = state;
-    const own = fileAtAddress(root, address) ?? file;
-    function confirm(isComparable = confirmed?.isComparable ?? true): Verdict {
-      if (served === null || !areSame(readSources(address), sources))
-        return "waiting";
-      state.confirmed = { answer: served, sources, isComparable };
-      state.versions = { last: null, hasEmpty: false, count: 0 };
-      return "current";
-    }
-    if (isOwnText(own, served, readBytes(own))) return confirm();
-
-    const isQuiet = versions.count < 2 || Date.now() - look.since >= QUIET_MS;
-    const isOld = confirmed !== null && text === textOf(confirmed.answer);
-    const isUnchanged =
-      confirmed?.sources != null && areSame(confirmed.sources, sources);
-    if (confirmed !== null && !confirmed.isComparable) {
-      if (isOld) {
-        const canStay = isUnchanged || isSameSources(confirmed, sources, own);
-        return canStay && isQuiet ? confirm() : "waiting";
-      }
-      // Nothing else tells the answer for an earlier edit from the last one.
-      if (versions.count - Number(versions.hasEmpty) > 1) return "unclear";
-      return look.count > 1 && isQuiet ? confirm() : "waiting";
-    }
-    if (
-      isOld &&
-      typeof served === "string" &&
-      !isUnchanged &&
-      !isSameSources(confirmed, sources, own)
-    ) {
-      const target = addressIn(root, served, address, own);
-      if (target === null) return "waiting";
-      // The browser asks for the file itself at that address.
-      if (states.has(target)) return confirm();
-      const answer = await askOnce(target);
-      if (answer !== null && isOwnText(own, answer, readBytes(own)))
-        return confirm();
-      return "waiting";
-    }
-    const fresh = await askFresh(address, text, look);
-    if (signal.aborted || fresh === null) return "waiting";
-    if (typeof served === "object") {
-      // The normal address must show the error too. A failed probe alone cannot
-      // tell us whether the normal address still serves old code. An error is
-      // no old code, so it needs no other answer from before.
-      const isError = served.status === 404 || served.status === 500;
-      return isError && isSameAnswer(served, fresh.body, fresh.query)
-        ? confirm()
-        : "waiting";
-    }
-    // Without an answer from before, nobody knows whether this one is new.
-    if (confirmed === null) return "waiting";
-    return isQuiet && isSameAnswer(served, fresh.body, fresh.query)
-      ? confirm()
-      : "waiting";
+  async function compareBeforeEdit(
+    url: string,
+    answer: Answer,
+    source: Map<string, number>,
+    until: number,
+  ) {
+    const other = await answerAt(
+      url + (url.includes("?") ? "&" : "?") + COMPARE,
+      until,
+    );
+    return (
+      other !== null &&
+      count(source, inputs(url)) === 0 &&
+      sameAnswer(answer, other)
+    );
   }
 
-  /** The files changed only where the code stays the same. */
-  function isSameSources(
-    confirmed: Confirmed | null,
-    sources: Sources,
-    own: string,
-  ): boolean {
-    const before = confirmed?.sources;
-    if (before == null || before.size !== sources.size) return false;
-    return [...sources].every(([key, bytes]) => {
-      const old = before.get(key);
-      if (old === undefined) return false;
-      if (sameBytes(old, bytes)) return true;
-      return (
-        old !== null &&
-        bytes !== null &&
-        isSameCode(
-          old.toString("utf8"),
-          bytes.toString("utf8"),
-          extname(key) || extname(own),
-        )
-      );
-    });
-  }
-
-  async function settleFile(file: string, signal: AbortSignal): Promise<void> {
-    const start = Date.now();
-    const looks = new Map<string, Look>();
-    const verdicts = new Map<string, Verdict>();
-    while (!signal.aborted && !isRestarting()) {
-      // Not only once. An event can come while the file is still empty, and no
-      // other one follows it.
-      const bytes = readBytes(file);
-      const addresses = files.addressesOf(file);
-      await Promise.all(
-        addresses.map(async (address) => {
-          let look = looks.get(address);
-          if (look === undefined) {
-            look = {
-              ...{ served: null, since: start, count: 0 },
-              ...{ fresh: null, pauseMs: LOOK_MS * 2 },
-            };
-            looks.set(address, look);
-          }
-          verdicts.set(
-            address,
-            await checkAddress(file, address, look, signal),
+  async function prove(state: Address) {
+    const { url } = state;
+    const own = files.sourcesOf(url)[0];
+    if (own === undefined) return;
+    const until = Date.now() + replyMs;
+    const initial = state.proof === undefined;
+    const first = inputs(url);
+    while (!isRestarting()) {
+      const before = state.proof;
+      const source = inputs(url);
+      const changed = before ? count(before.files, source) : Infinity;
+      if (changed === 0) return;
+      const answer = await answerAt(url, until);
+      if (isRestarting()) return;
+      const after = inputs(url);
+      if (answer !== null && count(source, after) === 0) {
+        if (
+          initial &&
+          count(first, source) === 0 &&
+          (fromStart(source) || newlyCreated(own, source))
+        ) {
+          const comparable = await compareBeforeEdit(
+            url,
+            answer,
+            source,
+            until,
           );
-        }),
-      );
-      if (signal.aborted || isRestarting()) return;
-      const isUnclear = addresses.some(
-        (address) => verdicts.get(address) === "unclear",
-      );
-      if (
-        addresses.every((address) => verdicts.get(address) === "current") &&
-        sameBytes(readBytes(file), bytes)
-      ) {
-        confirmedBytes.set(pathKey(file), bytes);
-        return;
+          state.proof = { files: source, answer, comparable };
+          if (count(source, inputs(url)) === 0) return;
+          break;
+        }
+        // A raw answer can identify its own bytes without an older answer.
+        const content = observe(own).bytes;
+        if (source.size === 1 && isFileAnswer(url, answer, content)) {
+          state.proof = {
+            files: source,
+            answer,
+            comparable: before?.comparable ?? false,
+          };
+          return;
+        }
+        if (
+          before?.comparable &&
+          changed === 1 &&
+          !sameAnswer(before.answer, answer)
+        ) {
+          state.proof = { files: source, answer, comparable: true };
+          return;
+        }
+        // No other reply can prove several edits or an incomparable transform.
+        if (before && (changed !== 1 || !before.comparable)) break;
+        if (initial && !fromStart(source) && !isNew(own)) break;
       }
-      if (isUnclear || Date.now() - start > waitMs) {
-        for (const address of addresses)
-          if (verdicts.get(address) !== "current")
-            console.log(describe(address, looks.get(address)));
-        onRestart(`The builder keeps the old ${fromRoot(root, file)}.`);
-        return;
-      }
-      await sleep(LOOK_MS, undefined, { signal }).catch(() => {});
+      if (Date.now() >= until) break;
+      await sleep(LOOK_MS);
+    }
+    if (!isRestarting()) {
+      const last = state.proof?.files;
+      const changed = [...inputs(url)].flatMap(([file, number]) =>
+        last
+          ? last.get(file) === number
+            ? []
+            : [file]
+          : unchanged(file, number)
+            ? []
+            : [file],
+      );
+      const file = changed.length === 1 ? changed[0] : undefined;
+      onRestart(
+        `The builder keeps the old ${fromRoot(root, file ?? own)}.`,
+        file,
+      );
     }
   }
 
-  /** For the log, so that a restart that nobody expects explains itself. */
-  function describe(address: string, look: Look | undefined): string {
-    const before = states.get(address)?.confirmed;
-    const { count, hasEmpty } = stateOf(address).versions;
-    const parts = [
-      `before ${sizeOf(before?.answer)}`,
-      `now ${look?.served == null ? "no answer" : sizeOf(look.served)}`,
-      `fresh ${sizeOf(look?.fresh?.body)}`,
-      `comparable ${before?.isComparable ?? "unknown"}`,
-      `versions ${count}${hasEmpty ? " with an empty one" : ""}`,
-    ];
-    return `The answers for ${address}: ${parts.join(", ")}.`;
+  function start(state: Address) {
+    state.running ??= prove(state).finally(() => {
+      state.running = undefined;
+    });
   }
 
   return {
-    learn: (address) => void learnAt(address),
-    verify,
-    hasChangedBytes,
-    start(file) {
-      const key = pathKey(file);
-      const previous = settling.get(key);
-      const bytes = readBytes(file);
-      // The watcher can report one edit twice.
-      if (previous && sameBytes(previous.bytes, bytes)) return;
-      previous?.controller.abort();
-      // An edit that leaves the bytes unchanged needs no wait or restart unless
-      // an earlier edit on the same file was still settling.
-      if (!previous && !hasChangedBytes(file)) return;
-      // An edit can follow before the first look.
-      for (const address of files.addressesOf(file))
-        countVersions(stateOf(address), readSources(address));
-      const controller = new AbortController();
-      const done = settleFile(file, controller.signal).finally(() => {
-        if (settling.get(key) === entry) settling.delete(key);
-      });
-      const entry = { controller, done, bytes };
-      settling.set(key, entry);
+    learn(url: string) {
+      if (addresses.has(url)) return;
+      const state: Address = { url };
+      addresses.set(url, state);
+      start(state);
     },
-    async waitAll() {
-      while (settling.size > 0 && !isRestarting()) {
-        await Promise.all([...settling.values()].map(({ done }) => done));
+    notice(file: string, event: FileEvent) {
+      observe(file, event);
+      for (const url of files.addressesOf(file)) {
+        const state = addresses.get(url);
+        if (state) start(state);
       }
     },
-    abortAll() {
-      for (const { controller } of settling.values()) controller.abort();
-      settling.clear();
+    hasChanged(file: string) {
+      const number = observe(file).number;
+      return files.addressesOf(file).some((url) => {
+        const proof = addresses.get(url)?.proof;
+        if (proof === undefined) return false;
+        const previous = proof.files.get(file);
+        return previous === undefined
+          ? !unchanged(file, number)
+          : previous !== number;
+      });
+    },
+    recheck() {
+      for (const state of addresses.values())
+        if (state.proof && count(state.proof.files, inputs(state.url)) !== 0)
+          start(state);
+    },
+    async waitAll() {
+      while (!isRestarting()) {
+        const active = [...addresses.values()].flatMap(
+          ({ running }) => running ?? [],
+        );
+        if (active.length === 0) return;
+        await Promise.all(active);
+      }
     },
   };
 }
 
-function sameBytes(left: Buffer | null, right: Buffer | null): boolean {
-  return left === null || right === null ? left === right : left.equals(right);
-}
-
-function areSame(left: Sources, right: Sources): boolean {
+/** An add notice can arrive after a second write. A link can change ctime alone. */
+function hasFirstContent(file: string): boolean {
+  const found = statSync(file, { bigint: true, throwIfNoEntry: false });
   return (
-    left.size === right.size &&
-    [...left].every(([key, bytes]) => {
-      const other = right.get(key);
-      return other !== undefined && sameBytes(bytes, other);
-    })
+    found !== undefined &&
+    found.birthtimeNs !== 0n &&
+    found.mtimeNs === found.birthtimeNs
   );
 }
 
-function withQuery(address: string, query: string): string {
-  return `${address}${address.includes("?") ? "&" : "?"}${query}`;
-}
+const sameBytes = (left: Buffer | null, right: Buffer | null): boolean =>
+  left === null || right === null ? left === right : left.equals(right);
 
-/** The answer without the times that a hot update writes into its imports. */
-function textOf(answer: Answer): string {
-  return typeof answer === "string"
-    ? answer.replace(
-        /([?&])t=\d{10,}(&?)/g,
-        (_, before: string, after: string) => (after ? before : ""),
-      )
-    : `HTTP ${answer.status}`;
-}
-
-function isSameAnswer(served: Answer, fresh: Answer, query: string): boolean {
-  if (typeof served === "object" || typeof fresh === "object")
+/** Remove source maps and hot update times before comparing code. */
+function sameAnswer(first: Answer, second: Answer): boolean {
+  if (typeof first !== "string" || typeof second !== "string")
     return (
-      typeof served === "object" &&
-      typeof fresh === "object" &&
-      served.status === fresh.status
+      typeof first === "object" &&
+      typeof second === "object" &&
+      first.status === second.status
     );
-  return normalizeServed(served, query) === normalizeServed(fresh, query);
+  return clean(first) === clean(second);
 }
-
-function normalizeServed(text: string, query: string): string {
-  return textOf(text.replace(SOURCE_MAP_TAIL, ""))
-    .replaceAll(`?${query}&`, "?")
-    .replaceAll(`&${query}`, "")
-    .replaceAll(`?${query}`, "");
-}
-
-/**
- * The address of the file itself, when an answer has only that one and not the
- * code. That is so for `?url`, a worker, and an imported picture.
- */
-function addressIn(
-  root: string,
-  answer: string,
-  address: string,
-  file: string,
-): string | null {
-  const isOnlyAddress =
-    /^\s*export default "[^"\\]*";?\s*$/.test(
-      answer.replace(SOURCE_MAP_TAIL, ""),
-    ) ||
-    (/[?&](?:url|worker|sharedworker)(?:[&=]|$)/.test(address) &&
-      !/[?&]inline(?:[&=]|$)/.test(address));
-  if (!isOnlyAddress) return null;
-  for (const [, text = ""] of answer.matchAll(/"([^"\\]+)"/g))
-    if (
-      text.startsWith("/") &&
-      text !== address &&
-      fileAtAddress(root, text) === file
+function clean(text: string): string {
+  return text
+    .replace(MAP_TAIL, "")
+    .replace(/([?&])t=\d{10,}(&?)/g, (_, before: string, after: string) =>
+      after ? before : "",
     )
-      return text;
-  return null;
+    .replaceAll(`?${COMPARE}&`, "?")
+    .replaceAll(`?${COMPARE}`, "")
+    .replaceAll(`&${COMPARE}`, "");
 }
 
-const sizeOf = (answer: Answer | null | undefined): string =>
-  answer == null
-    ? "none"
-    : typeof answer === "object"
-      ? `HTTP ${answer.status}`
-      : `${answer.length} characters ${SOURCE_MAP_TAIL.test(answer) ? "with" : "without"} a source map`;
-
-/** The first source text in the map at the end of a script. */
-export function sourceIn(script: string): string | null {
-  const map =
-    /\/\/# sourceMappingURL=data:application\/json;(?:charset=[\w-]+;)?base64,([\w+/=]+)\s*$/.exec(
-      script,
-    )?.[1];
-  if (map === undefined) return null;
+function isFileAnswer(
+  url: string,
+  answer: Answer,
+  bytes: Buffer | null,
+): boolean {
+  if (!bytes || typeof answer !== "string") return false;
+  if (bytes.equals(Buffer.from(answer))) return true;
+  // Vite wraps raw text in a JSON string that the preview reads as data.
+  const literal = /[?&]raw(?:[=&]|$)/.test(url)
+    ? /^\s*export default ("(?:[^"\\]|\\.)*");?\s*$/.exec(
+        answer.replace(MAP_TAIL, ""),
+      )?.[1]
+    : undefined;
+  if (literal === undefined) return false;
   try {
-    const parsed: unknown = JSON.parse(Buffer.from(map, "base64").toString());
-    const texts: unknown =
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "sourcesContent" in parsed
-        ? parsed.sourcesContent
-        : null;
-    const first: unknown = Array.isArray(texts) ? texts[0] : null;
-    return typeof first === "string" ? first : null;
+    const text: unknown = JSON.parse(literal);
+    return typeof text === "string" && bytes.equals(Buffer.from(text));
   } catch {
-    return null;
+    return false;
   }
 }

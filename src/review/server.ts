@@ -23,7 +23,7 @@ import {
   UNCHECKED,
 } from "./contract";
 import { HttpError } from "./http-error";
-import { RUN_HEADER, type StudioProject } from "./project";
+import { PROOF_PAGE_HEADER, RUN_HEADER, type StudioProject } from "./project";
 import { parseSettingsRequest, readPreviews, readSettings } from "./settings";
 import type { SiteState } from "./site";
 import { createSiteProcess, type SiteProcess } from "./site-process";
@@ -249,9 +249,10 @@ export async function startReviewServer(
         return;
       }
       const currentRun = run ?? String(storybook.state()?.run);
+      const framePage = request.headersDistinct[PROOF_PAGE_HEADER]?.[0];
       const prove =
         options.provePreviews && dependsOnPreviews(action.action)
-          ? () => storybook.prove(currentRun)
+          ? () => storybook.prove(currentRun, framePage)
           : undefined;
       sendJson(
         response,

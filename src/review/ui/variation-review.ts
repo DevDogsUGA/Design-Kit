@@ -189,6 +189,12 @@ export function useVariationReview(
       sent.current.push(
         ...changed.map(({ key }) => ({ item: item.id, key, at: Date.now() })),
       );
+    const keys = new Set(changed.map(({ key }) => key));
+    const pages = [...previews.values()].flatMap((preview) =>
+      preview.item === item.id && keys.has(preview.variation)
+        ? (preview.framePage ?? [])
+        : [],
+    );
     return run(
       {
         type: "mark-variations",
@@ -199,6 +205,7 @@ export function useVariationReview(
       },
       // The previews that the reviewer saw are of this one.
       storybook.run,
+      isApproved && pages.length > 0 ? Math.min(...pages) : undefined,
     );
   }
   function next() {

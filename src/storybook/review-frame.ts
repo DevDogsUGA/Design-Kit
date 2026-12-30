@@ -124,7 +124,14 @@ export function startReviewFrame(origin: string, source?: EditSource): void {
         break;
     }
   });
-  if (source) watchEdits(source, () => send({ type: "updated" }));
+  if (source) {
+    send({ type: "proof-page", page: source.page });
+    watchEdits(
+      source,
+      () => send({ type: "updated" }),
+      (page) => send({ type: "proof-page", page }),
+    );
+  }
   send({ type: "ready" });
 }
 
@@ -142,7 +149,16 @@ function addressOf(element: Element): string | null {
 const folderOf = (address: string) => new URL(".", address).href;
 
 /** Calls `onEdit` when this page has the old code of a file. */
-function watchEdits(source: EditSource, onEdit: () => void) {
+function watchEdits(
+  source: EditSource,
+  onEdit: () => void,
+  advance: (page: number) => void,
+) {
+  let stale = false;
+  const invalidate = () => {
+    stale = true;
+    onEdit();
+  };
   const pending = new Map<string, number>();
   /** The last edit that this page has heard of. */
   let last = source.page;
@@ -151,11 +167,11 @@ function watchEdits(source: EditSource, onEdit: () => void) {
     return origin === location.origin ? pathname : origin + pathname;
   };
   function take({ urls, page }: Edit) {
-    if (page <= last) return;
+    if (page <= last || stale) return;
     last = page;
     // Nobody knows which pages have the file.
     if (urls === null) {
-      onEdit();
+      invalidate();
       return;
     }
     const changed = new Set(urls.map(pathOf));
@@ -164,9 +180,10 @@ function watchEdits(source: EditSource, onEdit: () => void) {
       .some(({ name }) => changed.has(pathOf(name)));
     if (wasLoaded) {
       for (const path of changed) pending.delete(path);
-      onEdit();
+      invalidate();
     } else {
       for (const path of changed) pending.set(path, page);
+      advance(page);
     }
   }
   async function catchUp() {
@@ -174,7 +191,7 @@ function watchEdits(source: EditSource, onEdit: () => void) {
     if (typeof answer !== "object" || answer === null) return;
     if (!("edits" in answer)) return;
     // The server keeps only the newest ones.
-    if (!Array.isArray(answer.edits)) onEdit();
+    if (!Array.isArray(answer.edits)) invalidate();
     else for (const edit of answer.edits) if (isEdit(edit)) take(edit);
   }
   source.listen(
@@ -200,7 +217,7 @@ function watchEdits(source: EditSource, onEdit: () => void) {
     if (found.size === 0) return;
     for (const [path, page] of pending)
       if (found.has(page)) pending.delete(path);
-    onEdit();
+    invalidate();
   }).observe({ type: "resource" });
 }
 

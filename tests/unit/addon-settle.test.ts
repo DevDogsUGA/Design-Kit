@@ -11,9 +11,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createServer, type InlineConfig, type Plugin } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
-import { createEdits, type FileEvent } from "../../src/addon/edits";
+import {
+  createEdits,
+  snapshotPaths,
+  type FileEvent,
+} from "../../src/addon/edits";
 import { createPreviewFiles } from "../../src/addon/preview-files";
-import { isSameCode } from "../../src/addon/same-code";
 import { listExtensions } from "../../src/addon/takeover";
 
 const later = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -46,6 +49,7 @@ async function start({
   }
   // The addon allows 100 ms between the clocks of files and pages.
   await later(150);
+  const start = snapshotPaths(root);
   const vite = await createServer({
     ...{ root, configFile: false, logLevel: "silent", css },
     optimizeDeps: { noDiscovery: true },
@@ -76,11 +80,11 @@ async function start({
   const restarts: string[] = [];
   const asked: string[] = [];
   const edits = createEdits({
-    ...{ root, files, waitMs },
+    ...{ root, files, start, waitMs },
     extensions: () => listExtensions(),
-    async ask(path) {
+    async ask(path, signal) {
       asked.push(path);
-      const response = await fetch(origin + path);
+      const response = await fetch(origin + path, { signal });
       return response.ok ? await response.text() : { status: response.status };
     },
     tell: () => {},
@@ -145,7 +149,7 @@ describe("an edit that a plugin serves late", () => {
     expect(await app.load("/src/app.css")).toContain("v1");
     expect(app.restarts).toEqual([]);
   });
-  it("waits for the last of two edits", async () => {
+  it("restarts when the first of two edits has not been proven", async () => {
     const app = await start({
       files: SHEETS,
       plugins: (root) => [cachedSheet(root, 300)],
@@ -156,9 +160,8 @@ describe("an edit that a plugin serves late", () => {
     app.edit("src/app.css", "a { color: blue }");
     await later(200);
     app.edit("src/app.css", "a { color: green }");
-    expect(await app.edits.open()).toBe(2);
-    expect(await app.load("/src/app.css")).toContain("v2");
-    expect(app.restarts).toEqual([]);
+    expect(await app.edits.open()).toBeNull();
+    expect(app.restarts).toHaveLength(1);
   });
   it("restarts Storybook when the answer never changes", async () => {
     const app = await start({
@@ -236,22 +239,14 @@ describe("an edit whose two answers never agree", () => {
       '@import "./tokens.css";\na { color: blue }',
     ],
   ];
-  it.each(cases)(
-    "arrives without a restart with %s",
-    async (_, options, name, text) => {
-      const app = await start(options);
-      await app.load(`/${name}`);
-      await later(250);
-      for (const next of [text, text.replace("blue", "green")]) {
-        app.edit(name, next);
-        expect(await app.edits.open()).not.toBeNull();
-        expect(await app.load(`/${name}`)).toContain(
-          next.includes("green") ? "green" : "blue",
-        );
-      }
-      expect(app.restarts).toEqual([]);
-    },
-  );
+  it.each(cases)("restarts for %s", async (_, options, name, text) => {
+    const app = await start(options);
+    await app.load(`/${name}`);
+    await later(250);
+    app.edit(name, text);
+    expect(await app.edits.open()).toBeNull();
+    expect(app.restarts).toHaveLength(1);
+  });
   it("restarts when a second edit comes before the first arrived", async () => {
     const [[, options, name, text]] = [cases[0]!];
     const app = await start(options);
@@ -278,7 +273,7 @@ describe("an edit that keeps the answer", () => {
     expect(await app.edits.open()).toBe(2);
     expect(app.restarts).toEqual([]);
   });
-  it("of a comment in a sheet needs no restart", async () => {
+  it("of a comment in a sheet restarts when the answer stays the same", async () => {
     const app = await start({
       files: SHEETS,
       plugins: () => [
@@ -296,32 +291,30 @@ describe("an edit that keeps the answer", () => {
     await app.load("/src/app.css");
     await later(200);
     app.edit("src/app.css", `/* Colors */ ${SHEETS["src/app.css"]}`);
-    expect(await app.edits.open()).toBe(1);
-    expect(app.restarts).toEqual([]);
+    expect(await app.edits.open()).toBeNull();
+    expect(app.restarts).toHaveLength(1);
   });
 });
 
-it("reads a file again that was still empty at its event", async () => {
+it("counts a watcher event with an empty file and the following write as two edits", async () => {
   const app = await start({ files: { "src/a.js": "export const a = 1;" } });
   await app.load("/src/a.js");
   await later(200);
   app.edit("src/a.js", "");
   // The watcher drops a second event that comes this soon.
   app.write("src/a.js", "export const a = 2;");
-  expect(await app.edits.open()).toBe(1);
-  expect(app.restarts).toEqual([]);
+  expect(await app.edits.open()).toBeNull();
+  expect(app.restarts).toHaveLength(1);
 });
 
-it("settles two sheets of one address that change together", async () => {
+it("restarts when two sheets of one address change together", async () => {
   const app = await start({ files: SHEETS, waitMs: 3000 });
   await app.load("/src/app.css");
   await later(200);
   app.write("src/app.css", '@import "./tokens.css";\na { color: blue }');
   app.edit("src/tokens.css", "b { color: blue }");
-  expect(await app.edits.open()).not.toBeNull();
-  app.see("change", "src/app.css");
-  expect(await app.edits.open()).not.toBeNull();
-  expect(app.restarts).toEqual([]);
+  expect(await app.edits.open()).toBeNull();
+  expect(app.restarts).toHaveLength(1);
 });
 
 it.each(["my style.css", "[id].css", "(group).css", "@tokens.css"])(
@@ -353,21 +346,104 @@ it("asks twice at most for a new address, however many previews load it", async 
   expect(app.asked).toHaveLength(2);
 });
 
-describe("isSameCode", () => {
+describe("proof at the normal address", () => {
   it.each([
-    [".css", "a{b:c}", "/* x */ a { b:c }\n", true],
-    [".css", "a{b:c}", "a{b:d}", false],
-    [".css", 'a{content:"/* x */"}', 'a{content:"/* y */"}', false],
-    [".css", "a{b:url(//x/*1*/)}", "a{b:url(//x/*2*/)}", false],
-    [".css", "a b{}", "ab{}", false],
-    [".scss", "$a: 1; // one", "$a: 1; // two", true],
-    [".scss", "$a: 1;", "$a: 1; $b: 2;", false],
-    [".json", '{"a": 1}', '{"a":  1}', true],
-    [".js", "export {};", "export {}; // x", true],
-    [".js", "return\na", "return a", false],
-    [".js", "a = /[/*]1/; /* */", "a = /[/*]2/; /* */", false],
-    [".mdx", "a", "a ", false],
-  ])("in %s of %s and %s", (extension, before, after, expected) => {
-    expect(isSameCode(before, after, extension)).toBe(expected);
+    ["one edit with a different answer", "single", true],
+    ["first load of a new path", "new", true],
+    ["answer is the file", "raw", true],
+    ["an unchanged answer with a changed selector", "selector", false],
+    ["two equal answers after an edit before the first load", "first", false],
+    ["two equal intermediate answers that stay the same", "twice", false],
+    ["an old script with a source map filled from disk", "map", false],
+  ] as const)("%s", async (_, scenario, shouldOpen) => {
+    const name = scenario === "map" ? "src/card.js" : "src/card.css";
+    const address = `/${name}`;
+    const old =
+      scenario === "map"
+        ? 'export const label = "old";'
+        : "a/**/.active { color: red }";
+    const edited =
+      scenario === "map"
+        ? 'export const label = "new";'
+        : "a .active { color: blue }";
+    let cached = old;
+    const late = new Set(["selector", "first", "twice", "map"]).has(scenario);
+    // A plugin can return an older answer even after the watcher ran. An empty
+    // map lets Vite fill sourcesContent from the newer file on some transforms.
+    const app = await start({
+      files: scenario === "new" ? {} : { [name]: old },
+      waitMs: scenario === "twice" ? 2200 : 450,
+      plugins: () =>
+        late
+          ? [
+              {
+                name: "late-transform-cache",
+                enforce: "pre",
+                transform(_, id) {
+                  if (id.split("?")[0]?.endsWith(name))
+                    return {
+                      code: cached,
+                      map:
+                        scenario === "map"
+                          ? {
+                              version: 3,
+                              mappings: "AAAA",
+                              names: [],
+                              sources: [name],
+                            }
+                          : null,
+                    };
+                },
+              },
+            ]
+          : [],
+    });
+    const url = scenario === "raw" ? address + "?direct" : address;
+    if (scenario !== "first" && scenario !== "new") {
+      await app.load(url);
+      await later(200);
+    }
+    if (scenario === "new") {
+      app.write(name, edited);
+      app.see("add", name);
+      await app.load(url);
+    } else {
+      app.edit(
+        name,
+        scenario === "selector" ? "a .active { color: red }" : edited,
+      );
+      if (scenario === "first") await app.load(url);
+    }
+    if (scenario === "twice") {
+      app.edit(name, "a .active { color: green }");
+      cached = edited;
+      app.see("change", name);
+    }
+    expect((await app.edits.open()) !== null).toBe(shouldOpen);
+    expect(app.restarts).toHaveLength(shouldOpen ? 0 : 1);
   });
+});
+
+it("restarts if the first add event follows two contents at a new path", async () => {
+  const name = "src/card.css";
+  let cached = "";
+  const app = await start({
+    files: {},
+    waitMs: 500,
+    plugins: () => [
+      {
+        name: "cache-before-add",
+        enforce: "pre",
+        transform: (_, id) => (id.includes("card.css") ? cached : undefined),
+      },
+    ],
+  });
+  cached = ".card { color: red }";
+  app.write(name, cached);
+  await later(25);
+  app.write(name, ".card { color: blue }");
+  app.see("add", name);
+  expect(await app.load("/" + name)).toContain("red");
+  expect(await app.edits.open()).toBeNull();
+  expect(app.restarts).toHaveLength(1);
 });
