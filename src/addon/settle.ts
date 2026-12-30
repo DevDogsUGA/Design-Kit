@@ -181,7 +181,10 @@ export function createSettler({
   function isOwnText(file: string, answer: Answer, bytes: Buffer | null) {
     if (typeof answer !== "string" || bytes === null) return false;
     const text = bytes.toString("utf8");
-    return answer === text || (isScript(file) && sourceIn(answer) === text);
+    // Vite writes the text of the disk into the map also when a plugin gives old
+    // code without a map. Compilers of scripts and of MDX give a map.
+    const hasMap = isScript(file) || file.endsWith(".mdx");
+    return answer === text || (hasMap && sourceIn(answer) === text);
   }
 
   // ---- The answers of before an edit
