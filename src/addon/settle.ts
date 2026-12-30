@@ -59,7 +59,11 @@ export function createSettler({
   startedAt: number;
   isNew: (file: string) => boolean;
   isRestarting: () => boolean;
-  onRestart: (reason: string, file?: string) => void;
+  onRestart: (
+    reason: string,
+    file?: string,
+    related?: readonly string[],
+  ) => void;
 }) {
   const addresses = new Map<string, Address>();
   const versions = new Map<string, FileVersion>();
@@ -229,6 +233,7 @@ export function createSettler({
       onRestart(
         `The builder keeps the old ${fromRoot(root, file ?? own)}.`,
         file,
+        changed.length > 0 ? changed : [own],
       );
     }
   }

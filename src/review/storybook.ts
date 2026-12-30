@@ -34,13 +34,7 @@ export type RunningStorybook = ChildServer;
 
 /** Stop after this many restarts in a row for the same reason and the same file. */
 export const RESTART_LOOP_LIMIT = 4;
-/** Stop after this many restarts in a row for a few reasons that come again. */
-const RESTART_LIMIT = 30;
-export const RESTART_LOOP_WINDOW_MS = 300_000;
-/**
- * A loop needs no person, so it restarts Storybook soon after each start. The
- * longest wait of the addon is 12 seconds after the first preview.
- */
+/** A run this long resets the wait before the next restart. */
 const SOON_MS = 30_000;
 
 /** Reads the last restart reason printed by the Storybook addon. */
@@ -50,25 +44,34 @@ export function restartReasonIn(output: string): string {
 }
 
 /** Reads the kind of restart and the path the addon could identify. */
-export function restartCauseIn(output: string): RestartCause {
+export function restartDetailsIn(output: string): {
+  cause: RestartCause;
+  state: string | undefined;
+} {
   const line = [...output.matchAll(/^Design-Kit restart: (.+)$/gm)].at(-1)?.[1];
   if (line !== undefined) {
     try {
       const cause: unknown = JSON.parse(line);
       if (typeof cause === "object" && cause !== null && "kind" in cause) {
-        if (cause.kind === "package") return { kind: "package" };
-        if (
-          cause.kind === "file" &&
-          "file" in cause &&
-          typeof cause.file === "string"
-        )
-          return { kind: "file", file: cause.file };
+        const state =
+          "state" in cause && typeof cause.state === "string"
+            ? cause.state
+            : undefined;
+        if (cause.kind === "package")
+          return { cause: { kind: "package" }, state };
+        if (cause.kind === "file") {
+          const file =
+            "file" in cause && typeof cause.file === "string"
+              ? cause.file
+              : null;
+          return { cause: { kind: "file", file }, state };
+        }
       }
     } catch {
       // A partial line can remain when the process ends.
     }
   }
-  return { kind: "file", file: null };
+  return { cause: { kind: "file", file: null }, state: undefined };
 }
 
 /**
@@ -91,56 +94,34 @@ export function restartStateOf(appDir: string, reason: string): string {
   }
 }
 
-/**
- * Stops a restart loop. It counts only the restarts that come soon after the
- * start of the run before. So a person or an agent who edits files for hours
- * does not end the review.
- */
+/** Stops on four consecutive restarts for the same reason and file content. */
 export function createRestartGuard({
-  maxRepeats = RESTART_LOOP_LIMIT,
-  windowMs = RESTART_LOOP_WINDOW_MS,
   now = Date.now,
-}: {
-  maxRepeats?: number;
-  windowMs?: number;
-  now?: () => number;
-} = {}): {
-  /** Storybook runs. */
-  started: () => void;
-  /** Storybook ended to start again. Returns why it must not. */
-  record: (reason: string, state?: string) => string | null;
-} {
-  /** The last start, or the last restart before anyone called `started`. */
-  let since = -Infinity;
-  let last: { reason: string; state: string; times: number[] } | null = null;
-  let count = 0;
-  let reasons = new Set<string>();
+}: { now?: () => number } = {}) {
+  let since = now();
+  let last: { reason: string; state: string; count: number } | null = null;
+  let rapid = 0;
   return {
     started() {
       since = now();
     },
-    record(reason, state = "") {
+    record(reason: string, state: string): string | null {
       const at = now();
-      if (at - since >= SOON_MS) {
-        last = null;
-        count = 0;
-        reasons = new Set();
-      }
+      rapid = at - since < SOON_MS ? Math.min(rapid + 1, 7) : 0;
       since = at;
-      count += 1;
-      reasons.add(reason);
-      const shown = reason.replace(/\.$/, "") || "unknown";
-      // Many different files are the work of somebody.
-      if (count >= RESTART_LIMIT && reasons.size * 4 <= count)
-        return `Storybook restarted ${count} times in a row, each time soon after its start. Last reason: ${shown}.`;
-      if (last?.reason !== reason || last.state !== state) {
-        last = { reason, state, times: [at] };
+      if (state === "") {
+        last = null;
         return null;
       }
-      last.times = last.times.filter((one) => at - one <= windowMs);
-      last.times.push(at);
-      if (last.times.length < maxRepeats) return null;
-      return `Storybook restarted ${maxRepeats} times in a row, each time soon after its start and for the same reason: ${shown}.`;
+      const count =
+        last?.reason === reason && last.state === state ? last.count + 1 : 1;
+      last = { reason, state, count };
+      if (count < RESTART_LOOP_LIMIT) return null;
+      const shown = reason.replace(/\.$/, "") || "unknown";
+      return `Storybook restarted ${count} times in a row for the same reason and file content. Last reason: ${shown}.`;
+    },
+    delayMs() {
+      return rapid < 2 ? 0 : Math.min(30_000, 1000 * 2 ** (rapid - 2));
     },
   };
 }

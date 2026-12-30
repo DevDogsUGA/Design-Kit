@@ -13,11 +13,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { InlineConfig } from "vite";
 import { readDesignKitConfig } from "../core/config";
+import { sha256 } from "../core/files";
 import { packageRoot } from "../core/package-root";
 import {
   EDIT_EVENT,
@@ -50,6 +51,7 @@ import {
   type Alias,
   createPreviewFiles,
   isOwnFile,
+  readBytes,
   readText,
   type PreviewFiles,
 } from "./preview-files";
@@ -324,10 +326,22 @@ async function followEdits(
         return null;
       }
     },
-    restart(reason, because, file) {
+    restart(reason, because, file, related) {
+      const paths = related ?? (file === undefined ? [] : [file]);
+      const state =
+        paths.length === 0
+          ? ""
+          : sha256(
+              JSON.stringify(
+                paths.toSorted().map((path) => {
+                  const bytes = readBytes(resolve(root, path));
+                  return [path, bytes === null ? null : sha256(bytes)];
+                }),
+              ),
+            );
       console.log(`Storybook starts again. ${reason}`);
       console.log(
-        `Design-Kit restart: ${JSON.stringify(because === "package" ? { kind: "package" } : { kind: "file", file: file ?? null })}`,
+        `Design-Kit restart: ${JSON.stringify({ kind: because, file: file ?? null, state })}`,
       );
       process.exit(RESTART_EXIT_CODE);
     },

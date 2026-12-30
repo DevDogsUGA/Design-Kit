@@ -274,16 +274,21 @@ require("node:http").createServer((request, response) => {
     expect(await review()).toMatchObject(stopped("End of 3"));
     expect(starts()).toHaveLength(3);
   }, 20_000);
-  it("gives up on a Storybook that never answers again", async () => {
+  it("stops after four identical restart requests even before Storybook answers", async () => {
     writeProject();
+    const restart = `
+      console.error("Storybook starts again. package.json changed.");
+      console.error('Design-Kit restart: {"kind":"file","file":"package.json","state":"same"}');
+      process.exit(86);
+    `;
     writeStorybook(
       runs(
-        "setTimeout(() => process.exit(86), 500);",
-        "if (start > 1) process.exit(86);",
+        `setTimeout(() => { ${restart} }, 500);`,
+        `if (start > 1) { ${restart} }`,
       ),
     );
-    expect(await review()).toMatchObject(stopped("Storybook did not start."));
-    expect(starts()).toHaveLength(6);
+    expect(await review()).toMatchObject(stopped("4 times in a row"));
+    expect(starts()).toHaveLength(4);
   }, 20_000);
   it("stops during a restart", async () => {
     writeProject();

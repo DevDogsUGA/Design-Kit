@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import spawn from "cross-spawn";
 import type { CommandResult, SharedCliOptions } from "../core/cli-types";
 import { isInteractive } from "../core/notifier";
@@ -14,7 +15,7 @@ import {
 import {
   createRestartGuard,
   findStorybook,
-  restartCauseIn,
+  restartDetailsIn,
   restartReasonIn,
   restartStateOf,
   type RunningStorybook,
@@ -33,8 +34,6 @@ import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 
 const DEFAULT_PORT = 4400;
-/** Restarts in a row without an answer. */
-const START_TRIES = 5;
 const ADDON_TIMEOUT_MS = 60_000;
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
@@ -124,6 +123,7 @@ export async function runReview(
   const stop = () => stopping.abort();
   for (const name of STOP_SIGNALS) process.on(name, stop);
   let storybook: RunningStorybook | null = null;
+  let hasStartedStorybook = false;
   let removeStudioFile = async () => {};
   let webhook: Webhook | null = null;
   try {
@@ -143,15 +143,67 @@ export async function runReview(
       });
     else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
-    const start = (port?: number, forcePackages = false) =>
-      startStorybook({
-        ...{ appDir: options.cwd, program, studioOrigin: server.origin },
-        ...(port !== undefined && { port }),
-        forcePackages,
-        signal: stopping.signal,
-      });
+    const restarts = createRestartGuard();
+    async function restart(output: string): Promise<boolean> {
+      const reason = restartReasonIn(output);
+      const { cause, state } = restartDetailsIn(output);
+      const loopError = restarts.record(
+        reason,
+        state ?? restartStateOf(options.cwd, reason),
+      );
+      if (loopError !== null)
+        throw new StorybookError(loopError, RESTART_EXIT_CODE);
+      const taken = server.restartStorybook(cause);
+      console.error(
+        reason
+          ? `Storybook starts again. ${reason}`
+          : "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
+      );
+      const delay = restarts.delayMs();
+      if (delay > 0)
+        await sleep(delay, undefined, { signal: stopping.signal }).catch(
+          () => {},
+        );
+      await taken;
+      return cause.kind === "package";
+    }
+    async function start(port?: number, forcePackages = false) {
+      while (!stopping.signal.aborted) {
+        restarts.started();
+        try {
+          const next = await startStorybook({
+            ...{ appDir: options.cwd, program, studioOrigin: server.origin },
+            ...(port !== undefined && { port }),
+            forcePackages,
+            signal: stopping.signal,
+          });
+          restarts.started();
+          return next;
+        } catch (error) {
+          if (
+            stopping.signal.aborted ||
+            !(error instanceof StorybookError) ||
+            error.exitCode !== RESTART_EXIT_CODE
+          )
+            throw error;
+          forcePackages = (await restart(error.message)) || forcePackages;
+        }
+      }
+      throw stopping.signal.reason;
+    }
     storybook = await start();
-    const addon = await checkReviewAddon(storybook, stopping.signal);
+    let addon = await checkReviewAddon(storybook, stopping.signal);
+    while (
+      addon.kind === "failed" &&
+      storybook.exitCode() === RESTART_EXIT_CODE
+    ) {
+      const port = Number(new URL(storybook.origin).port);
+      const output = await storybook.exited;
+      storybook = null;
+      const forcePackages = await restart(output);
+      storybook = await start(port, forcePackages);
+      addon = await checkReviewAddon(storybook, stopping.signal);
+    }
     if (addon.kind !== "ready") {
       if (stopping.signal.aborted) return result;
       if (addon.kind === "failed")
@@ -169,6 +221,7 @@ export async function runReview(
       });
     }
     server.setStorybook(storybook.origin);
+    hasStartedStorybook = true;
     console.error(`\nReview studio: ${server.url}\nPress Ctrl+C to stop it.\n`);
     if (options.open && isInteractive(options)) openBrowser(server.url);
 
@@ -176,8 +229,6 @@ export async function runReview(
       if (stopping.signal.aborted) resolve(null);
       stopping.signal.addEventListener("abort", () => resolve(null));
     });
-    const restarts = createRestartGuard();
-    restarts.started();
     for (;;) {
       const output = await Promise.race([storybook.exited, stopped]);
       // Ctrl+C can reach Storybook first.
@@ -194,39 +245,10 @@ export async function runReview(
             `Storybook stopped.\n${output}`,
           ),
         );
-      const reason = restartReasonIn(output);
-      const loopError = restarts.record(
-        reason,
-        restartStateOf(options.cwd, reason),
-      );
-      if (loopError !== null)
-        return refuse(
-          result,
-          3,
-          errorDiagnostic("review.storybook-stopped", loopError),
-        );
-      const cause = restartCauseIn(output);
-      const taken = server.restartStorybook(cause);
-      console.error(
-        reason
-          ? `Storybook starts again. ${reason}`
-          : "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
-      );
-      const next = await startAgain(() =>
-        start(Number(new URL(origin).port), cause.kind === "package"),
-      );
-      if (next instanceof StorybookError) {
-        if (stopping.signal.aborted) return result;
-        return refuse(
-          result,
-          3,
-          errorDiagnostic("review.storybook-stopped", next.message),
-        );
-      }
-      storybook = next;
+      const forcePackages = await restart(output);
+      if (stopping.signal.aborted) return result;
+      storybook = await start(Number(new URL(origin).port), forcePackages);
       server.setStorybook(storybook.origin);
-      await taken;
-      restarts.started();
       console.error("Storybook runs again.");
     }
   } catch (error) {
@@ -235,7 +257,12 @@ export async function runReview(
     return refuse(
       result,
       3,
-      errorDiagnostic("review.storybook-failed", error.message),
+      errorDiagnostic(
+        hasStartedStorybook || error.exitCode === RESTART_EXIT_CODE
+          ? "review.storybook-stopped"
+          : "review.storybook-failed",
+        error.message,
+      ),
     );
   } finally {
     await Promise.all([
@@ -245,24 +272,6 @@ export async function runReview(
       webhook?.close(),
     ]);
     for (const name of STOP_SIGNALS) process.off(name, stop);
-  }
-}
-
-/**
- * Another file can take over while Storybook starts, and then it ends again
- * before it answers.
- */
-async function startAgain(
-  start: () => Promise<RunningStorybook>,
-): Promise<RunningStorybook | StorybookError> {
-  for (let tries = 1; ; tries += 1) {
-    try {
-      return await start();
-    } catch (error) {
-      if (!(error instanceof StorybookError)) throw error;
-      if (error.exitCode !== RESTART_EXIT_CODE || tries === START_TRIES)
-        return error;
-    }
   }
 }
 

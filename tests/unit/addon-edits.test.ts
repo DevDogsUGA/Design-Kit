@@ -825,7 +825,7 @@ describe("a new file that takes over an import", () => {
       extensions: () => listExtensions(),
       ask: async () => null,
       tell: () => {},
-      restart: (...reason) => restarts.push(reason),
+      restart: (reason, kind, file) => restarts.push([reason, kind, file]),
     });
     app.write(
       "package.json",

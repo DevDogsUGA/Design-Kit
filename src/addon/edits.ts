@@ -55,7 +55,12 @@ export interface EditsOptions {
    * Starts Storybook again. It may still return. After a package changed, the
    * copy that the builder prepared of it must not be used again.
    */
-  restart: (reason: string, because: "file" | "package", file?: string) => void;
+  restart: (
+    reason: string,
+    because: "file" | "package",
+    file?: string,
+    related?: readonly string[],
+  ) => void;
   installed?: InstalledPackages;
   settings?: ReturnType<typeof createSettingsCheck>;
   start?: ReturnType<typeof snapshotPaths>;
@@ -162,6 +167,7 @@ export function createEdits({
     reason: string,
     because: "file" | "package" = "file",
     file?: string,
+    related?: readonly string[],
   ) {
     if (isRestarting) return;
     isRestarting = true;
@@ -169,6 +175,7 @@ export function createEdits({
       reason,
       because,
       file === undefined ? undefined : fromRoot(root, file),
+      related?.map((one) => fromRoot(root, one)),
     );
   }
 
@@ -193,7 +200,8 @@ export function createEdits({
     waitMs,
     ...start,
     isRestarting: () => isRestarting,
-    onRestart: (reason, file) => restartFor(reason, "file", file),
+    onRestart: (reason, file, related) =>
+      restartFor(reason, "file", file, related),
   });
 
   function snapshotFolder(folder: string) {
