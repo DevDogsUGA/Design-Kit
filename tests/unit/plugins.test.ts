@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ESLint } from "eslint";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS } from "../../src/core/config";
 import {
@@ -80,15 +81,38 @@ function importsOf(file: string, found = new Set<string>()): Set<string> {
   return found;
 }
 
-it("keeps the plugins out of the code that the gate loads", () => {
-  const gate = join(root, "src/gate");
+it.each([
+  ["the code that the gate loads", "src/gate"],
+  ["src/core", "src/core"],
+])("keeps the plugins out of %s", (_name, path) => {
+  const folder = join(root, path);
   const found = new Set<string>();
-  for (const file of readdirSync(gate, { recursive: true, encoding: "utf8" }))
-    if (/\.tsx?$/.test(file)) importsOf(join(gate, file), found);
+  for (const file of readdirSync(folder, { recursive: true, encoding: "utf8" }))
+    if (/\.tsx?$/.test(file)) importsOf(join(folder, file), found);
   expect(found).toContain(join(root, "src/core/config.ts"));
   expect(
     [...found].filter((file) => file.startsWith(join(root, "src/plugins"))),
   ).toEqual([]);
+});
+
+it.each([
+  ["src/core/config.ts", "../plugins", 1],
+  ["src/core/config.ts", "../plugins/vite", 1],
+  ["src/gate/hashes.ts", "../plugins", 1],
+  ["src/gate/decide.ts", "../plugins", 1],
+  ["src/gate/decide.ts", "node:fs", 1],
+  ["src/plugins/preview.ts", "node:fs", 1],
+  ["src/plugins/react/preview.ts", "node:fs", 1],
+  ["src/plugins/vite.ts", "node:fs", 0],
+])("lint in %s counts for an import of %s: %i", async (path, from, count) => {
+  const eslint = new ESLint({ cwd: root });
+  const [result] = await eslint.lintText(
+    `import { x } from "${from}";\nexport const y = x;\n`,
+    { filePath: join(root, path) },
+  );
+  expect(
+    result?.messages.filter(({ ruleId }) => ruleId === "no-restricted-imports"),
+  ).toHaveLength(count);
 });
 
 describe("the framework of Storybook", () => {

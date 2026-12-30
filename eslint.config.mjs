@@ -2,6 +2,38 @@ import js from "@eslint/js";
 import { defineConfig, globalIgnores } from "eslint/config";
 import tseslint from "typescript-eslint";
 
+/** Files of the gate that a browser can also load. */
+const GATE_FILES_FOR_BROWSERS = [
+  "src/gate/decide.ts",
+  "src/gate/gate-file.ts",
+  "src/gate/record.ts",
+];
+
+const BROWSER_PATTERNS = [
+  {
+    group: ["node:*"],
+    message:
+      "This code runs in the browser. Read files in src/vitest or src/cli.",
+  },
+  {
+    group: [
+      "**/core/config",
+      "**/core/paths",
+      "**/core/config.js",
+      "**/core/paths.js",
+    ],
+    allowTypeImports: true,
+    message:
+      "This module imports node:fs. Import its types only, with `import type`.",
+  },
+];
+
+const PLUGIN_PATTERN = {
+  group: ["**/plugins", "**/plugins/**"],
+  message:
+    "The gate loads no plugin, and it loads src/core. A plugin imports src/core, and not the other way around.",
+};
+
 export default defineConfig([
   globalIgnores([
     "dist",
@@ -25,10 +57,26 @@ export default defineConfig([
     },
   },
   {
+    files: ["src/core/**", "src/gate/**"],
+    ignores: GATE_FILES_FOR_BROWSERS,
+    rules: {
+      "no-restricted-imports": ["error", { patterns: [PLUGIN_PATTERN] }],
+    },
+  },
+  {
+    files: GATE_FILES_FOR_BROWSERS,
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        { patterns: [...BROWSER_PATTERNS, PLUGIN_PATTERN] },
+      ],
+    },
+  },
+  {
     files: [
-      "src/gate/decide.ts",
-      "src/gate/gate-file.ts",
-      "src/gate/record.ts",
+      // What a preview page loads of the plugins.
+      "src/plugins/preview.ts",
+      "src/plugins/*/preview.ts",
       "src/host/**",
       "src/prototype/**",
       "src/storybook/**",
@@ -41,29 +89,7 @@ export default defineConfig([
     // It reads files and starts Git.
     ignores: ["src/host/local.ts"],
     rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: ["node:*"],
-              message:
-                "This code runs in the browser. Read files in src/vitest or src/cli.",
-            },
-            {
-              group: [
-                "**/core/config",
-                "**/core/paths",
-                "**/core/config.js",
-                "**/core/paths.js",
-              ],
-              allowTypeImports: true,
-              message:
-                "This module imports node:fs. Import its types only, with `import type`.",
-            },
-          ],
-        },
-      ],
+      "no-restricted-imports": ["error", { patterns: BROWSER_PATTERNS }],
     },
   },
 ]);
