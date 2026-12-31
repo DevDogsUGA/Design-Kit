@@ -203,6 +203,40 @@ describe("the report of the addon", () => {
     expect(list.report([]).files).toEqual([{ file, stories: ["button--a"] }]);
   });
 
+  it("says that a page asks for a file that another page has named (S3)", () => {
+    const list = loaded();
+    const file = inRoot("card.ts");
+    const name = (page: string, story: string) =>
+      list.name({ page, story, addresses: ["/card.ts"], isGone: false });
+    list.ask("/card.ts");
+    name("1", "card--a");
+    expect(list.report([]).asked).toEqual([]);
+    vi.advanceTimersByTime(60_000);
+    list.ask("/card.ts");
+    list.ask("/card.ts");
+    const asked = [{ file, at: Date.now() }];
+    expect(list.report([]).asked).toEqual(asked);
+    // One of the two pages has not said it yet.
+    name("2", "card--a");
+    expect(list.report([]).asked).toEqual(asked);
+    name("3", "button--a");
+    const report = list.report([]);
+    expect(report).toMatchObject({
+      files: [{ file, stories: ["card--a", "button--a"] }],
+      asked: [],
+    });
+    expect(parseReport(JSON.parse(JSON.stringify(report)))).toEqual(report);
+  });
+
+  it("forgets that a page has asked when it left without a word (S3)", () => {
+    const list = loaded();
+    list.ask("/card.ts");
+    vi.advanceTimersByTime(9000);
+    expect(list.report([]).asked).toHaveLength(1);
+    vi.advanceTimersByTime(2000);
+    expect(list.report([]).asked).toEqual([]);
+  });
+
   it("keeps the files and the near stories of a page that is gone", () => {
     const list = loaded();
     const page = { page: "1", isGone: false };

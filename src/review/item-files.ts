@@ -85,6 +85,8 @@ export interface ItemFiles {
   report: (report: PreviewReport) => void;
   /** True when a page with the item has said what it loaded. */
   hasReport: (item: Pick<ListedItem, "stories">) => boolean;
+  /** True while a page loads a file and has not said so. That takes a moment. */
+  isLoading: () => boolean;
   /** Looks at the files outside `node_modules`. It needs a snapshot. */
   read: (
     items: readonly ListedItem[],
@@ -103,6 +105,8 @@ type ListedItem = Pick<ReviewItem, "id" | "kind" | "file" | "stories">;
 
 /** The clock of a file system can be a little behind. */
 const CLOCK_MS = 100;
+/** A page names a file this long after its request, or it has left. */
+const LOADING_MS = 1000;
 /** How long a first read may keep the server from other requests. */
 const TURN_MS = 15;
 const LOCKFILE =
@@ -552,9 +556,11 @@ export function createItemFiles({
 
     function changedForItem(id: string, includeUnnamed = false) {
       const known = changed.get(id) ?? null;
-      return includeUnnamed
-        ? newest([known, ...(loaded.unnamed.get(id) ?? []).map(changeAt)])
-        : known;
+      const more = [
+        ...(loaded.unnamed.get(id) ?? []),
+        ...(loaded.open.get(id) ?? []),
+      ];
+      return includeUnnamed ? newest([known, ...more.map(changeAt)]) : known;
     }
 
     async function describe(id: string): Promise<Look> {
@@ -593,7 +599,9 @@ export function createItemFiles({
         // reads them. So each one has to be as in the snapshot after its hash.
         change: newest([
           changedForItem(id, true),
-          ...all.map((file) => changeOf(from, file)),
+          ...[...all, ...(loaded.open.get(id) ?? [])].map((file) =>
+            changeOf(from, file),
+          ),
           ...changedPackages(from, packagesThen),
         ]),
         lists: [
@@ -693,6 +701,13 @@ export function createItemFiles({
      * that the reader does not know can be one of its files.
      */
     unnamed: Map<string, string[]>;
+    /**
+     * By item, the files of other items that a page has asked for and has not
+     * named, or that it loaded before it showed this item. The item can use them
+     * in a way that the reader does not follow. A mark counts them only while
+     * they have changed, because the other item is the likely one.
+     */
+    open: Map<string, string[]>;
   } {
     const byComponent = new Map<string, Set<string>>();
     const nearComponent = new Map<string, Set<string>>();
@@ -720,11 +735,15 @@ export function createItemFiles({
     );
     // Vite can ask for a draft again after an approval has moved it. The items
     // that used it have another list now, and the others never had it.
-    for (const file of given) if (!statOf(file)) known.add(file);
+    const gone = new Set<string>();
+    for (const file of given) if (!statOf(file)) gone.add(file);
+    for (const file of gone) known.add(file);
     for (const file of known) given.add(file);
     const files = new Map<string, string[]>();
     const unsure = new Map<string, string[]>();
     const unnamed = new Map<string, string[]>();
+    const open = new Map<string, string[]>();
+    const asked = report.asked?.map(({ file }) => file) ?? [...nobody];
     for (const { id, stories } of items) {
       const own = sources[id]?.files ?? {};
       const leftOut = new Set(shown.items[id]?.leftOut);
@@ -752,6 +771,12 @@ export function createItemFiles({
           (file) => isUnknown(file) && isMine(file) && !named.has(file),
         ),
       );
+      open.set(
+        id,
+        [...new Set([...asked, ...near])].filter(
+          (file) => !gone.has(file) && isMine(file) && !named.has(file),
+        ),
+      );
       if (mine.length === 0)
         unnamed.set(
           id,
@@ -760,7 +785,7 @@ export function createItemFiles({
             .filter((file) => isUnknown(file) && isMine(file)),
         );
     }
-    return { files, unsure, unnamed };
+    return { files, unsure, unnamed, open };
   }
 
   function listMoved(from: Snapshot): string[] {
@@ -815,6 +840,8 @@ export function createItemFiles({
         named?.some((story) => pages.has(componentOf(story))),
       );
     },
+    isLoading: () =>
+      report.asked?.some(({ at }) => Date.now() - at < LOADING_MS) === true,
     read,
     look,
   };

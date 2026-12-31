@@ -506,6 +506,8 @@ it("counts again when the reader learns that a loaded file belongs to another it
     isStale: true,
   });
   component("ui/fresh", "// fresh");
+  // No page has asked for it in the last seconds.
+  report.asked = [];
   expect(await ask(book, await markOf(book, "ui-tooltip"))).toMatchObject({
     ok: true,
   });
@@ -728,6 +730,80 @@ describe("while a walk of the packages takes long (S2)", () => {
     expect(await has(book, "ui-button")).toEqual(NONE);
     await start();
     expect(await has(book, "ui-button")).toEqual(NONE);
+  });
+});
+
+describe("a file of another item that a page has asked for (S3)", () => {
+  const TOOLTIP = "src/ui/tooltip.tsx";
+  /** A page asks now, and the reader does not know that a button uses it. */
+  const asks = () => {
+    report = {
+      ...report,
+      asked: [{ file: at(TOOLTIP), at: Date.now() }],
+    };
+  };
+  /** The page of this item says that it was the one. */
+  const names = (item: string) => {
+    report = {
+      ...report,
+      files: [...report.files, ...page(item, TOOLTIP)],
+      asked: [],
+    };
+  };
+
+  it("counts while no page has named it", async () => {
+    const book = await openStarted();
+    append(TOOLTIP);
+    asks();
+    const refused = await ask(book, await markOf(book, "ui-button"));
+    expect(refused).toMatchObject({ ok: false, isStale: true });
+    expect(!refused.ok && refused.error).toContain(`${TOOLTIP} changed`);
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    const changes: unknown[] = [];
+    await book.inspectPreviews(
+      [
+        { item: "ui-button", isAsked: true },
+        { item: "ui-button", isAsked: false },
+      ],
+      (previews) => changes.push(...previews.map(({ change }) => change?.file)),
+    );
+    expect(changes).toEqual([TOOLTIP, undefined]);
+  });
+
+  it("counts too when the addon does not say when a page asked", async () => {
+    const book = await openStarted();
+    append(TOOLTIP);
+    report.files.push({ file: at(TOOLTIP), stories: null });
+    expect(await ask(book, await markOf(book, "ui-button"))).toMatchObject({
+      ok: false,
+      isStale: true,
+    });
+  });
+
+  it.each([
+    ["counts when the page of the item names it after the click", "ui-button"],
+    ["does not count when the page of the other item names it", "ui-tooltip"],
+  ])("%s", async (_, item) => {
+    const book = await openStarted();
+    append(TOOLTIP);
+    asks();
+    const clicked = ask(book, await markOf(book, "ui-button"));
+    await sleep(100);
+    names(item);
+    expect((await clicked).ok).toBe(item === "ui-tooltip");
+  });
+
+  it("belongs to a mark whose page names it after the click", async () => {
+    const book = await openStarted();
+    asks();
+    const clicked = ask(book, await markOf(book, "ui-button"));
+    await sleep(100);
+    names("ui-button");
+    expect(await clicked).toMatchObject({ ok: true });
+    expect((await has(book, "ui-button")).marks).toBe(true);
+    append(TOOLTIP);
+    await start();
+    expect((await has(book, "ui-button")).marks).toBe(false);
   });
 });
 

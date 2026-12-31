@@ -21,6 +21,12 @@ export interface PreviewReport {
      */
     nearStories?: string[];
   }[];
+  /**
+   * The files that a page asked for in the last seconds and that no page has
+   * named since. Another page can have named them before. Without this list,
+   * every file that nobody has named is one.
+   */
+  asked?: { file: string; at: number }[];
   /** What the watcher of the builder saw since Storybook started. */
   events: { kind: (typeof EVENTS)[number]; file: string; at?: number }[];
   /** `resolve.extensions` of the builder. */
@@ -52,6 +58,13 @@ export function parseReport(value: unknown): PreviewReport | null {
       ...(nearStories.length > 0 && { nearStories }),
     };
   });
+  const asked = readList(value.asked, (entry) =>
+    isRecord(entry) &&
+    typeof entry.file === "string" &&
+    typeof entry.at === "number"
+      ? { file: resolve(entry.file), at: entry.at }
+      : null,
+  );
   const events = readList(value.events, (entry) => {
     if (!isRecord(entry) || typeof entry.file !== "string") return null;
     const kind = EVENTS.find((known) => known === entry.kind);
@@ -64,7 +77,9 @@ export function parseReport(value: unknown): PreviewReport | null {
       : null;
   });
   const extensions = readList(value.extensions, readText);
-  return files && events && extensions ? { files, events, extensions } : null;
+  return files && asked && events && extensions
+    ? { files, asked, events, extensions }
+    : null;
 }
 
 export function parsePageLoads(value: unknown): PageLoads | null {

@@ -24,6 +24,8 @@ export interface LoadedFiles {
 
 /** A list of a page can arrive after the goodbye of the page. */
 const LATE_MS = 10_000;
+/** A page that has not named a file for so long has left without a word. */
+const ASKED_MS = 10_000;
 
 interface LoadedFile {
   address: string;
@@ -34,7 +36,17 @@ interface LoadedFile {
    * The newest address by address without a time, because each save gives a new
    * time.
    */
-  asked: Map<string, { address: string; isNamed: boolean }>;
+  asked: Map<string, Asked>;
+}
+
+interface Asked {
+  address: string;
+  /** True as soon as one page has named it. */
+  isNamed: boolean;
+  /** How many requests no page has named yet. */
+  open: number;
+  /** When the last request came. */
+  at: number;
 }
 
 interface Page {
@@ -79,8 +91,12 @@ export function createLoadedFiles(
       const file = fileOf(address);
       if (!file) return;
       const clean = cleanAddress(address);
-      if (file.asked.get(clean)?.address !== address)
-        file.asked.set(clean, { address, isNamed: false });
+      const known = file.asked.get(clean);
+      const at = Date.now();
+      if (known?.address === address) {
+        known.open += 1;
+        known.at = at;
+      } else file.asked.set(clean, { address, isNamed: false, open: 1, at });
     },
     name({ page: name, story, addresses, isGone }) {
       const page = pages.get(name) ?? {
@@ -95,7 +111,10 @@ export function createLoadedFiles(
         page.files.add(file);
         file.stories.add(story);
         const asked = file.asked.get(cleanAddress(address));
-        if (asked?.address === address) asked.isNamed = true;
+        if (asked?.address !== address) continue;
+        asked.isNamed = true;
+        // A page can also name what it had in its own cache.
+        asked.open = Math.max(0, asked.open - 1);
       }
       for (const { near } of page.files)
         for (const shown of page.stories) near.add(shown);
@@ -112,10 +131,18 @@ export function createLoadedFiles(
         string,
         { stories: Set<string>; near: Set<string>; isOpen: boolean }
       >();
+      const askedAt = new Map<string, number>();
       for (const { address, stories, near, asked } of loaded.values()) {
-        const isOpen = [...asked.values()].some(({ isNamed }) => !isNamed);
+        const all = [...asked.values()];
+        const isOpen = all.some(({ isNamed }) => !isNamed);
+        const last = Math.max(
+          0,
+          ...all.filter(({ open }) => open > 0).map(({ at }) => at),
+        );
         // A sheet has the text of every sheet that it imports.
         for (const file of files.sourcesOf(address)) {
+          if (Date.now() - last < ASKED_MS)
+            askedAt.set(file, Math.max(last, askedAt.get(file) ?? 0));
           const known = found.get(file);
           found.set(file, {
             stories: new Set([...(known?.stories ?? []), ...stories]),
@@ -130,6 +157,7 @@ export function createLoadedFiles(
           // Another page can have asked for it, and has not said so yet.
           ...(isOpen ? [{ file, stories: null }] : []),
         ]),
+        asked: [...askedAt].map(([file, at]) => ({ file, at })),
         events: [...events.values()],
         extensions: [...extensions],
       };

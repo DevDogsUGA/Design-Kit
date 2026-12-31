@@ -112,7 +112,7 @@ const RETURN_POLL_MS = 100;
 const EVENT_POLL_MS = 1000;
 /** How often one request reads the app again after a killed command. */
 const MAX_READS = 3;
-/** How long an action waits for a page that has not said what it loaded. */
+/** How long an action waits for the pages to say what they have loaded. */
 const REPORT_MS = 2500;
 const REPORT_POLL_MS = 100;
 
@@ -564,8 +564,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       for (;;) {
         if (!(await ask())) return false;
         const item = last?.facts.items.find((other) => other.id === id);
-        if (!item || files.hasReport(item) || Date.now() - at >= reportMs)
-          return true;
+        if (!item || Date.now() - at >= reportMs) return true;
+        if (files.hasReport(item) && !files.isLoading()) return true;
         await sleep(REPORT_POLL_MS);
       }
     }
