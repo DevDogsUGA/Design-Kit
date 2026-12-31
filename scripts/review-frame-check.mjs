@@ -135,6 +135,8 @@ async function storybook(port, origin, more = {}) {
       current = await startStorybook(port, origin, more);
     },
     stop: () => current.stop(),
+    /** Says why a request got no answer. */
+    describe: () => current.describe(),
   };
 }
 async function startStorybook(port, origin, more) {
@@ -158,7 +160,15 @@ async function startStorybook(port, origin, more) {
     if (child.exitCode !== null) throw new Error(output);
     if ((await fetch(url + "/index.json").catch(() => null))?.ok)
       return {
-        ...{ url, child, output: () => output },
+        url,
+        describe() {
+          const { exitCode, signalCode } = child;
+          const state =
+            exitCode === null && signalCode === null
+              ? "Storybook still runs."
+              : `Storybook ended with ${exitCode ?? signalCode}.`;
+          return `${state} Its last output:\n${output.slice(-3000)}`;
+        },
         async stop() {
           process.kill(-child.pid, "SIGKILL");
           await once(child, "exit");
@@ -490,11 +500,19 @@ try {
         1,
   );
   if (plain.url) {
-    const html = await (await fetch(plain.url + "/iframe.html")).text();
-    check(
-      "No script without the variable",
-      !html.includes("design-kit-review"),
-    );
+    try {
+      const html = await (await fetch(plain.url + "/iframe.html")).text();
+      check(
+        "No script without the variable",
+        !html.includes("design-kit-review"),
+      );
+    } catch (error) {
+      check(
+        "No script without the variable",
+        false,
+        `${error.message}: ${error.cause}. ${plain.describe()}`,
+      );
+    }
   } else
     check(
       "Storybook without the variable starts",
