@@ -14,7 +14,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createServer, type InlineConfig, type ViteDevServer } from "vite";
+import {
+  createServer,
+  type InlineConfig,
+  normalizePath,
+  type ViteDevServer,
+} from "vite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createLoadedFiles } from "../../src/addon/loaded";
 import { createModuleGraph } from "../../src/addon/module-graph";
@@ -43,6 +48,8 @@ const INDEX = "src/ui/index.ts";
 let app: string;
 let server: ViteDevServer | null;
 const at = (path: string) => join(app, path);
+/** The form of Vite, which has forward slashes on Windows too. */
+const viteAt = (path: string) => normalizePath(at(path));
 function write(path: string, text: string): void {
   mkdirSync(dirname(at(path)), { recursive: true });
   writeFileSync(at(path), text);
@@ -96,7 +103,7 @@ async function open(code: string, more: InlineConfig = {}) {
   server = vite;
   const loaded = createLoadedFiles(
     app,
-    { sourcesOf: (address) => [at(address.replace(/^\/|\?.*$/g, ""))] },
+    { sourcesOf: (address) => [viteAt(address.replace(/^\/|\?.*$/g, ""))] },
     graph.importersOf,
   );
   const seen = new Set(["/src/form.stories.tsx"]);
@@ -105,7 +112,7 @@ async function open(code: string, more: InlineConfig = {}) {
     const module =
       await vite.environments.client?.moduleGraph.getModuleByUrl(url);
     for (const next of module?.importedModules ?? [])
-      if (next.file?.startsWith(at("src/"))) seen.add(next.url);
+      if (next.file?.startsWith(viteAt("src/"))) seen.add(next.url);
   }
   loaded.name({
     ...{ page: "1", story: "form--default", isGone: false },
@@ -135,7 +142,7 @@ async function open(code: string, more: InlineConfig = {}) {
 
 const SHOW = "export const form = [Button, Tooltip];";
 const alias = (find: string) => ({
-  resolve: { alias: [{ find, replacement: at(INDEX) }] },
+  resolve: { alias: [{ find, replacement: viteAt(INDEX) }] },
 });
 /** A plugin that adds an import to the form when Vite compiles it. */
 const writer = () => ({
@@ -215,7 +222,7 @@ it.each<[string, string]>([
       {
         name: "link",
         enforce: "pre",
-        resolveId: (id) => (id === "next/link" ? at("src/link.ts") : null),
+        resolveId: (id) => (id === "next/link" ? viteAt("src/link.ts") : null),
       },
     ],
   });
@@ -223,9 +230,9 @@ it.each<[string, string]>([
   expect(await changed()).toBeNull();
   // Vite drops the finished code of every importer then.
   const graph = vite.environments.client?.moduleGraph;
-  graph?.onFileChange(at(TIP));
+  graph?.onFileChange(viteAt(TIP));
   for (const path of ["src/form.tsx", INDEX])
-    for (const module of graph?.getModulesByFile(at(path)) ?? [])
+    for (const module of graph?.getModulesByFile(viteAt(path)) ?? [])
       expect(module.transformResult?.code ?? null).toBeNull();
   expect(await changed()).toBeNull();
 });
