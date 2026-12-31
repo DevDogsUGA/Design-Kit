@@ -1759,15 +1759,22 @@ try {
   check("The next click approves the new version", true);
 
   // Vite's hot updates come late, and the reviewer presses A all the time.
+  /** Without a text for a preview that a restart takes away meanwhile. */
   const currentTexts = () =>
     Promise.all(
       page
         .frames()
         .filter((frame) => frame.url().includes("/iframe.html"))
         .map(async (frame) => {
-          const element = await frame.frameElement();
-          const isOld = await element.evaluate((node) => node.inert);
-          return isOld ? null : frame.locator("#storybook-root").innerText();
+          const read = async () => {
+            const element = await frame.frameElement();
+            const isOld = await element.evaluate((node) => node.inert);
+            return isOld ? null : frame.locator("#storybook-root").innerText();
+          };
+          return read().catch((error) => {
+            if (frame.isDetached()) return null;
+            throw error;
+          });
         }),
     );
   let isHeld = false;
