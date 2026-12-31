@@ -2026,9 +2026,11 @@ try {
 
   // The story file and the sizes decide what a variation shows.
   const storyFile = join(app, `${ui}/approval-chip.stories.tsx`);
-  writeFileSync(
-    storyFile,
-    readFileSync(storyFile, "utf8").replace("Strong chip", "Bold chip"),
+  await restartAfter(() =>
+    writeFileSync(
+      storyFile,
+      readFileSync(storyFile, "utf8").replace("Strong chip", "Bold chip"),
+    ),
   );
   await strip.getByText(`${total} of ${total} pending`).waitFor();
   await allPassed();
