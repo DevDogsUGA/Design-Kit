@@ -1892,6 +1892,20 @@ export function toPosixPath(path: string): string {
   return path.replaceAll("\\", "/");
 }
 
+/** Computes each answer once. The answer can depend only on the text. */
+export function remembered<Answer>(
+  compute: (text: string) => Answer,
+): (text: string) => Answer {
+  const answers = new Map<string, Answer>();
+  return (text) => {
+    const known = answers.get(text);
+    if (known !== undefined) return known;
+    const answer = compute(text);
+    answers.set(text, answer);
+    return answer;
+  };
+}
+
 /** Relative import path, such as `./button` or `../ui/button`. */
 export function relativeSpecifier(fromFolder: string, target: string): string {
   const path = toPosixPath(relative(fromFolder, target));

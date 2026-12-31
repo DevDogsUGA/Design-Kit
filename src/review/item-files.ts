@@ -15,7 +15,7 @@ import {
 } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { DesignKitConfig } from "../core/config";
-import { toPosixPath } from "../core/stories";
+import { remembered, toPosixPath } from "../core/stories";
 import { type RunCommand, runCommand } from "../core/transaction";
 import { type FileChange, hashSource } from "./approval-file";
 import {
@@ -163,9 +163,11 @@ export function createItemFiles({
   const repository = findRepository(given);
   const appDir = repository?.app ?? resolve(given);
   const root = repository?.root ?? appDir;
-  const keyOf = (file: string) => toPosixPath(relative(appDir, file));
-  const pathOf = (key: string) =>
-    isAbsolute(key) ? resolve(key) : resolve(appDir, key);
+  // Each look asks for these of the same files many times.
+  const keyOf = remembered((file) => toPosixPath(relative(appDir, file)));
+  const pathOf = remembered((key) =>
+    isAbsolute(key) ? resolve(key) : resolve(appDir, key),
+  );
 
   let snapshot: Snapshot | null = null;
   let report = EMPTY_REPORT;
@@ -857,6 +859,8 @@ export function createItemFiles({
       if (!known.has(file) && !statOf(file)) gone.add(file);
     for (const file of gone) known.add(file);
     for (const file of known) given.add(file);
+    /** Nothing here waits, so one look at each file is enough for all items. */
+    const hasOpenImport = remembered(canLoadAny);
     const files = new Map<string, string[]>();
     const unsure = new Map<string, string[]>();
     const unnamed = new Map<string, string[]>();
@@ -878,6 +882,7 @@ export function createItemFiles({
         loaded: new Set([...mine, ...near, ...nobody]),
         listed: [...Object.keys(own), ...Object.keys(shown.shared)].map(pathOf),
         isListed,
+        hasOpenImport,
       });
       const isMine = (file: string) => {
         return !leftOut.has(file) && !isListed(file);
@@ -919,6 +924,7 @@ export function createItemFiles({
     loaded,
     listed,
     isListed,
+    hasOpenImport,
   }: {
     candidates: readonly string[];
     /** What the pages of the item loaded, or what they can have loaded. */
@@ -926,11 +932,12 @@ export function createItemFiles({
     listed: readonly string[];
     /** True for a file on the list. A candidate is there only for its names. */
     isListed: (file: string) => boolean;
+    hasOpenImport: (file: string) => boolean;
   }): ReadonlySet<string> {
     const all = new Set(candidates.filter((file) => loaded.has(file)));
     if (all.size === 0) return all;
     const others = [...loaded].filter((file) => !all.has(file));
-    if ([...listed, ...others].some(canLoadAny)) return new Set();
+    if ([...listed, ...others].some(hasOpenImport)) return new Set();
     const reported = new Map(
       report.files.map((entry) => [entry.file, entry.importers]),
     );

@@ -44,6 +44,7 @@ import {
   type ModuleSpecifier,
   type ProjectImports,
   storyComponentImport,
+  remembered,
   toPosixPath,
 } from "../core/stories";
 import { splitPackageSpecifier } from "../core/theme-files";
@@ -297,7 +298,7 @@ export function createSourceFiles(
   const isInApp = (file: string) =>
     file.startsWith(root) && !file.includes(NODE_MODULES);
 
-  const keyOf = (file: string) => toPosixPath(relative(paths.appDir, file));
+  const keyOf = remembered((file) => toPosixPath(relative(paths.appDir, file)));
 
   /**
    * A draft gets the path that `promote` will give it, so that the promotion
@@ -306,10 +307,10 @@ export function createSourceFiles(
    * both.
    */
   function pathInHash(file: string): string {
-    const isDraft = file.startsWith(paths.draft + sep);
+    if (!file.startsWith(paths.draft + sep)) return keyOf(file);
     const target = join(paths.ui, relative(paths.draft, file));
     const exists = commit?.isFile ?? existsSync;
-    return keyOf(isDraft && !exists(target) ? target : file);
+    return keyOf(exists(target) ? file : target);
   }
 
   function readSettings(): Settings {
