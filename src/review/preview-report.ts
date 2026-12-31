@@ -58,7 +58,7 @@ export function parseReport(value: unknown): PreviewReport | null {
       ...(nearStories.length > 0 && { nearStories }),
     };
   });
-  const asked = readList(value.asked, (entry) =>
+  const asked = readList(value.asked ?? [], (entry) =>
     isRecord(entry) &&
     typeof entry.file === "string" &&
     typeof entry.at === "number"
@@ -78,7 +78,7 @@ export function parseReport(value: unknown): PreviewReport | null {
   });
   const extensions = readList(value.extensions, readText);
   return files && asked && events && extensions
-    ? { files, asked, events, extensions }
+    ? { files, events, extensions, ...(value.asked !== undefined && { asked }) }
     : null;
 }
 

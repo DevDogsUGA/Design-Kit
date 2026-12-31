@@ -228,6 +228,12 @@ describe("the report of the addon", () => {
     expect(parseReport(JSON.parse(JSON.stringify(report)))).toEqual(report);
   });
 
+  it("can lack the list of the files that a page asks for (S3)", () => {
+    const { asked: _, ...older } = loaded().report([]);
+    expect(parseReport(older)).toEqual(older);
+    expect(parseReport({ ...older, asked: [{ file: "a.ts" }] })).toBeNull();
+  });
+
   it("forgets that a page has asked when it left without a word (S3)", () => {
     const list = loaded();
     list.ask("/card.ts");
