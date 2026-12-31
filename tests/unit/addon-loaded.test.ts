@@ -268,6 +268,38 @@ describe("the report of the addon", () => {
     expect(list.report([]).asked).toEqual([]);
   });
 
+  it("keeps a request for an older address when a newer one comes", () => {
+    const list = loaded();
+    const asked = [{ file: inRoot("card.ts"), at: Date.now() }];
+    const end = list.ask("/card.ts?t=1700000000001");
+    // A hot update gives the file a new time, and only that code arrives.
+    list.ask("/card.ts?t=1700000000002")();
+    list.name({
+      ...{ page: "1", story: "card--a", isGone: false },
+      addresses: ["/card.ts?t=1700000000002"],
+    });
+    expect(list.report([]).asked).toEqual(asked);
+    end();
+    vi.advanceTimersByTime(11_000);
+    expect(list.report([]).asked).toEqual([]);
+  });
+
+  it("keeps the request of a page when other pages name the file", () => {
+    const list = loaded();
+    const asked = [{ file: inRoot("card.ts"), at: Date.now() }];
+    const end = list.ask("/card.ts");
+    list.ask("/card.ts")();
+    // The second of them had the file in its own cache.
+    for (const page of ["1", "2"])
+      list.name({
+        ...{ page, story: "card--a", isGone: false },
+        addresses: ["/card.ts"],
+      });
+    end();
+    vi.advanceTimersByTime(5000);
+    expect(list.report([]).asked).toEqual(asked);
+  });
+
   it("keeps the files and the near stories of a page that is gone", () => {
     const list = loaded();
     const page = { page: "1", isGone: false };

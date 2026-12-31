@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_PATHS, type DesignKitConfig } from "../../src/core/config";
+import { PACKAGES_PATH } from "../../src/review/file-list";
 import { createItemFiles, type ItemFiles } from "../../src/review/item-files";
 import {
   EMPTY_REPORT,
@@ -637,6 +638,18 @@ describe("a file on no list", () => {
 });
 
 describe("a look at the packages", () => {
+  it("leaves the hash of the start in the list of a mark", async () => {
+    const packagesOf = async () => {
+      const { lists } = await (await read()).describe(FORM.id, Date.now());
+      return lists.find((list) => Object.hasOwn(list, PACKAGES_PATH));
+    };
+    const before = await packagesOf();
+    append("node_modules/react/index.js");
+    await files.look();
+    expect(await packagesOf()).toEqual(before);
+    expect(await (await read()).isCurrent(before ?? {})).toBe(false);
+  });
+
   it("starts after the call, and is one for all calls that wait", async () => {
     const first = files.look();
     append("node_modules/react/index.js");

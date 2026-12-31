@@ -90,6 +90,13 @@ it.each<[string, () => object]>([
   expect(errors()).toHaveLength(1);
 });
 
+it("counts it when the studio was open long before the restart (SF1)", async () => {
+  await vi.advanceTimersByTimeAsync(5000);
+  await page.restart();
+  page.fail(page.studio, LOST);
+  expect(errors()).toHaveLength(1);
+});
+
 it("counts it when an old and a new preview have it (SF1)", async () => {
   const old = page.open({});
   await page.restart();
