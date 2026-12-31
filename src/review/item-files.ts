@@ -91,6 +91,11 @@ export interface ItemFiles {
    * That takes a moment. In a run of checks, other pages ask all the time.
    */
   isLoading: (before: number) => boolean;
+  /**
+   * A file whose request came before this time and has no end yet. Its page can
+   * ask for more files after it, and nobody knows them now.
+   */
+  openFile: (before: number) => string | null;
   /** Looks at the files outside `node_modules`. It needs a snapshot. */
   read: (
     items: readonly ListedItem[],
@@ -109,8 +114,6 @@ type ListedItem = Pick<ReviewItem, "id" | "kind" | "file" | "stories">;
 
 /** The clock of a file system can be a little behind. */
 const CLOCK_MS = 100;
-/** A page names a file this long after its request, or it has left. */
-const LOADING_MS = 1000;
 /** How long a first read may keep the server from other requests. */
 const TURN_MS = 15;
 const LOCKFILE =
@@ -1050,9 +1053,13 @@ export function createItemFiles({
       );
     },
     isLoading: (before) =>
-      report.asked?.some(
-        ({ at }) => at <= before && Date.now() - at < LOADING_MS,
-      ) === true,
+      [...(report.asked ?? []), ...(report.open ?? [])].some(
+        ({ at }) => at <= before,
+      ),
+    openFile(before) {
+      const found = report.open?.find(({ at }) => at <= before);
+      return found ? keyOf(found.file) : null;
+    },
     read,
     look,
   };

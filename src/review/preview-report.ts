@@ -5,6 +5,11 @@ import { isRecord, readList } from "./values";
 
 const EVENTS = ["add", "change", "unlink"] as const;
 
+interface FileRequest {
+  file: string;
+  at: number;
+}
+
 /** What the addon knows about the previews of one Storybook process. */
 export interface PreviewReport {
   files: {
@@ -37,7 +42,12 @@ export interface PreviewReport {
    * Another page can have named them before. Without this list, every file that
    * nobody has named is one.
    */
-  asked?: { file: string; at: number }[];
+  asked?: FileRequest[];
+  /**
+   * The files whose response has not ended. `at` is the time of the first such
+   * request. The connection of a page that left is closed, so it has none.
+   */
+  open?: FileRequest[];
   /** What the watcher of the builder saw since Storybook started. */
   events: { kind: (typeof EVENTS)[number]; file: string; at?: number }[];
   /** `resolve.extensions` of the builder. */
@@ -63,6 +73,13 @@ function readNames(value: unknown): Record<string, string[]> | null {
   );
 }
 
+const readRequest = (value: unknown): FileRequest | null =>
+  isRecord(value) &&
+  typeof value.file === "string" &&
+  typeof value.at === "number"
+    ? { file: resolve(value.file), at: value.at }
+    : null;
+
 /** Null for an answer that the addon of this version did not write. */
 export function parseReport(value: unknown): PreviewReport | null {
   if (!isRecord(value)) return null;
@@ -85,13 +102,8 @@ export function parseReport(value: unknown): PreviewReport | null {
       }),
     };
   });
-  const asked = readList(value.asked ?? [], (entry) =>
-    isRecord(entry) &&
-    typeof entry.file === "string" &&
-    typeof entry.at === "number"
-      ? { file: resolve(entry.file), at: entry.at }
-      : null,
-  );
+  const asked = readList(value.asked ?? [], readRequest);
+  const open = readList(value.open ?? [], readRequest);
   const events = readList(value.events, (entry) => {
     if (!isRecord(entry) || typeof entry.file !== "string") return null;
     const kind = EVENTS.find((known) => known === entry.kind);
@@ -104,8 +116,12 @@ export function parseReport(value: unknown): PreviewReport | null {
       : null;
   });
   const extensions = readList(value.extensions, readText);
-  return files && asked && events && extensions
-    ? { files, events, extensions, ...(value.asked !== undefined && { asked }) }
+  return files && asked && open && events && extensions
+    ? {
+        ...{ files, events, extensions },
+        ...(value.asked !== undefined && { asked }),
+        ...(value.open !== undefined && { open }),
+      }
     : null;
 }
 

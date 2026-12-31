@@ -371,7 +371,8 @@ export type ActionResult =
    * `details` is the output of a failed command. `hasOtherPlan` when Approve
    * would change other files than the dialog listed. `isStale` when a file of
    * the item changed after Storybook started. `isForNow` when nobody knows yet
-   * whether the item uses that file, so the next try can work.
+   * whether the item uses that file, or while a preview still loads one, so the
+   * next try can work. `isStale` is there too then.
    * `isFromOldPreview` when Storybook ended while the action waited.
    */
   | {

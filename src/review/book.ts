@@ -251,6 +251,8 @@ interface Asked {
   isAnswered: boolean;
   /** When the action came. */
   at: number;
+  /** A file that a preview began to load before the action, and still loads. */
+  openFile: string | null;
 }
 
 interface Current {
@@ -558,7 +560,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const at = Date.now();
     const id = "item" in action ? action.item : null;
     if (!previews || !dependsOnPreviews(action))
-      return { isAnswered: true, at };
+      return { isAnswered: true, at, openFile: null };
     const { files, refresh: ask, reportMs = REPORT_MS } = previews;
     async function waitForReport(): Promise<boolean> {
       for (;;) {
@@ -570,9 +572,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       }
     }
     const isAnswered = await waitForReport();
+    const openFile = files.openFile(at);
     // A page can show a package from before a change that came before its answer.
     if (isAnswered) await files.look();
-    return { isAnswered, at };
+    return { isAnswered, at, openFile };
   }
 
   /** The files behind an item now, also while an approval holds the snapshot. */
@@ -901,6 +904,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         previews?.requestRestart?.(action.item);
         return refused;
       }
+      // The page can ask for more files after this one, and the mark would not
+      // have them on its list. A restart does not help.
+      if (asked.openFile !== null)
+        return {
+          ...fail(current, loadingText(asked.openFile)),
+          ...{ isStale: true, isForNow: true },
+        };
     }
     let error: string | null = null;
     let isOld = false;
@@ -1526,6 +1536,9 @@ const LOST_LOCK =
 
 const staleText = ({ file }: ChangedFile): string =>
   `${file} changed after Storybook started, so the preview can show old code. Nothing was saved. Storybook starts again when the edits pause. Look at the new preview, then try again.`;
+
+const loadingText = (file: string): string =>
+  `A preview still loads ${file}, so nobody knows yet which files it uses. Nothing was saved. Try again when the preview has loaded.`;
 
 const readNothingShown = () =>
   Promise.resolve({ items: {}, shared: {}, takes: new Map() });

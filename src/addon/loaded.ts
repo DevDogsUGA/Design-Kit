@@ -55,8 +55,8 @@ interface Asked {
   isNamed: boolean;
   /** How many requests no page has named yet. */
   open: number;
-  /** How many of them have no end yet. */
-  loading: number;
+  /** When each request came that has no end yet. */
+  loading: number[];
   /** When the first of them came. */
   at: number;
   /** When the last response ended. */
@@ -65,7 +65,7 @@ interface Asked {
 
 /** True while a page can still say that it has loaded this. */
 const isWaiting = ({ open, loading, endedAt }: Asked): boolean =>
-  loading > 0 || (open > 0 && Date.now() - endedAt < ASKED_MS);
+  loading.length > 0 || (open > 0 && Date.now() - endedAt < ASKED_MS);
 
 interface Page {
   stories: Set<string>;
@@ -118,16 +118,17 @@ export function createLoadedFiles(
       const now = { at: Date.now(), endedAt: Date.now() };
       const asked: Asked = isSame
         ? known
-        : { address, isNamed: false, open: 0, loading: 0, ...now };
+        : { address, isNamed: false, open: 0, loading: [], ...now };
       file.asked.set(clean, asked);
       if (!isWaiting(asked)) Object.assign(asked, { open: 0, ...now });
       asked.open += 1;
-      asked.loading += 1;
+      const at = Date.now();
+      asked.loading.push(at);
       let hasEnded = false;
       return () => {
         if (hasEnded) return;
         hasEnded = true;
-        asked.loading -= 1;
+        asked.loading.splice(asked.loading.indexOf(at), 1);
         asked.endedAt = Date.now();
       };
     },
@@ -151,7 +152,7 @@ export function createLoadedFiles(
         asked.isNamed = true;
         // A page can also name what it had in its own cache. No page names a file
         // before the end of its response.
-        asked.open = Math.max(asked.loading, asked.open - 1);
+        asked.open = Math.max(asked.loading.length, asked.open - 1);
       }
       for (const { near } of page.files)
         for (const shown of page.stories) near.add(shown);
@@ -169,14 +170,21 @@ export function createLoadedFiles(
         { stories: Set<string>; near: Set<string>; isOpen: boolean }
       >();
       const askedAt = new Map<string, number>();
+      const openAt = new Map<string, number>();
       for (const { address, stories, near, asked, older } of loaded.values()) {
         const isOpen = [...asked.values()].some(({ isNamed }) => !isNamed);
         const waiting = [...asked.values(), ...older].filter(isWaiting);
         const first = Math.min(...waiting.map(({ at }) => at));
+        const loading = waiting.flatMap((one) => one.loading);
         // A sheet has the text of every sheet that it imports.
         for (const file of files.sourcesOf(address)) {
           if (waiting.length > 0)
             askedAt.set(file, Math.min(first, askedAt.get(file) ?? first));
+          if (loading.length > 0)
+            openAt.set(
+              file,
+              Math.min(...loading, openAt.get(file) ?? Infinity),
+            );
           const known = found.get(file);
           found.set(file, {
             stories: new Set([...(known?.stories ?? []), ...stories]),
@@ -201,6 +209,7 @@ export function createLoadedFiles(
           }));
         }),
         asked: [...askedAt].map(([file, at]) => ({ file, at })),
+        open: [...openAt].map(([file, at]) => ({ file, at })),
         events: [...events.values()],
         extensions: [...extensions],
       };

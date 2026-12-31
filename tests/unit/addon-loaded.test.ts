@@ -268,6 +268,24 @@ describe("the report of the addon", () => {
     expect(list.report([]).asked).toEqual([]);
   });
 
+  it("says which response has not ended, and since when (S1)", () => {
+    const list = loaded();
+    const file = inRoot("card.ts");
+    const endFirst = list.ask("/card.ts");
+    vi.advanceTimersByTime(1000);
+    const endSecond = list.ask("/card.ts");
+    const second = Date.now();
+    expect(list.report([]).open).toEqual([{ file, at: second - 1000 }]);
+    endFirst();
+    const report = list.report([]);
+    expect(report.open).toEqual([{ file, at: second }]);
+    expect(parseReport(JSON.parse(JSON.stringify(report)))).toEqual(report);
+    expect(parseReport({ ...report, open: [{ file }] })).toBeNull();
+    // The page has left. It can no longer ask for more files.
+    endSecond();
+    expect(list.report([])).toMatchObject({ asked: [{ file }], open: [] });
+  });
+
   it("keeps a request for an older address when a newer one comes", () => {
     const list = loaded();
     const asked = [{ file: inRoot("card.ts"), at: Date.now() }];

@@ -1050,6 +1050,44 @@ describe("a file of another item that a page has asked for (S3)", () => {
     },
   );
 
+  it("refuses a mark and a check while a request from before is open (S1)", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    const check = {
+      type: "report-checks" as const,
+      item: "ui-button",
+      results: (await keysOf(book, "ui-button")).map((variation) => ({
+        ...{ variation, issues: [] },
+      })),
+    };
+    const request = { file: at(TOOLTIP), at: Date.now() - 60_000 };
+    Object.assign(report, { asked: [request], open: [request] });
+    for (const action of [mark, check]) {
+      const refused = await ask(book, action);
+      expect(refused).toMatchObject({
+        ...{ ok: false, isStale: true, isForNow: true },
+      });
+      expect(!refused.ok && refused.error).toContain(
+        `A preview still loads ${TOOLTIP}`,
+      );
+    }
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    // No file changed, so a new start would not help.
+    expect(restarts).toEqual([]);
+    // The page has left, and nobody names the file.
+    report.open = [];
+    expect(await ask(book, mark)).toMatchObject({ ok: true });
+    expect(await ask(book, check)).toMatchObject({ ok: true });
+  });
+
+  it("saves a mark while a request from after the click is open (S1)", async () => {
+    const book = await openStarted();
+    const request = { file: at(TOOLTIP), at: Date.now() + 60_000 };
+    Object.assign(report, { asked: [request], open: [request] });
+    await act(book, await markOf(book, "ui-button"));
+    expect((await has(book, "ui-button")).marks).toBe(true);
+  });
+
   it("does not hold up a click when a page asks after it", async () => {
     const book = await openStarted();
     const mark = await markOf(book, "ui-button");
