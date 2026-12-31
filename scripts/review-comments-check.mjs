@@ -976,9 +976,13 @@ try {
   check("The button hides the pins", true);
   // Someone edits the component while its preview is open.
   const boardFile = join(app, folder, "board.tsx");
-  writeFileSync(
-    boardFile,
-    board.replace("padding: 20, width", "padding: 45, width"),
+  // Each edit causes a restart. The next edit waits for it, because one restart
+  // can take two edits, and the check would then wait for a second one.
+  const wider = restartAfter(() =>
+    writeFileSync(
+      boardFile,
+      board.replace("padding: 20, width", "padding: 45, width"),
+    ),
   );
   await page.waitForFunction(
     () => !document.querySelector(".frame .preview[data-loading]"),
@@ -992,9 +996,13 @@ try {
     await page.waitForTimeout(200);
   }
   const edited = await isAt(3, title);
-  writeFileSync(
-    boardFile,
-    board.replace("<h2 ", "<h4 ").replace("</h2>", "</h4>"),
+  await wider;
+  await settled();
+  const renamed = restartAfter(() =>
+    writeFileSync(
+      boardFile,
+      board.replace("<h2 ", "<h4 ").replace("</h2>", "</h4>"),
+    ),
   );
   const lost = page.locator(".pin.lost");
   // Every element is gone for a moment while the page takes the edit.
@@ -1015,6 +1023,8 @@ try {
     `${edited} px, ${await lost.getAttribute("aria-label")}`,
   );
   await look("pin-lost");
+  await renamed;
+  await settled();
   // A click during the restart would find no preview.
   await restartAfter(() => writeFileSync(boardFile, board));
   await settled();
