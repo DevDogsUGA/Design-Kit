@@ -1527,7 +1527,8 @@ const LOST_LOCK =
 const staleText = ({ file }: ChangedFile): string =>
   `${file} changed after Storybook started, so the preview can show old code. Nothing was saved. Storybook starts again when the edits pause. Look at the new preview, then try again.`;
 
-const readNothingShown = () => Promise.resolve({ items: {}, shared: {} });
+const readNothingShown = () =>
+  Promise.resolve({ items: {}, shared: {}, takes: new Map() });
 
 const noApprovalText = ({ name }: ReviewItem): string =>
   `${name} has no approval to withdraw.`;

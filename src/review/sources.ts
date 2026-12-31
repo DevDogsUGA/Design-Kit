@@ -109,6 +109,12 @@ export interface ShownSources {
    * is the one of the names that they use.
    */
   shared: Record<string, string>;
+  /**
+   * The names that a script takes from a candidate of `leftOut`, as far as this
+   * reader finds the import. By the path of the script, then of the candidate.
+   * Null is every name.
+   */
+  takes: Map<string, Map<string, ReadonlySet<string> | null>>;
 }
 
 export interface ShownSourceReader {
@@ -279,7 +285,7 @@ export function createSourceReader({
         opened.state,
       ].join("\n");
       if (lastShown?.state === state) return lastShown.result;
-      let result: ShownSources = { items: {}, shared: {} };
+      let result: ShownSources = { items: {}, shared: {}, takes: new Map() };
       describeItems(items, entries, opened, {
         forShown: { starts, tell: (found) => (result = found) },
       });
@@ -860,6 +866,8 @@ export function createSourceReader({
       const led = reach(first);
       const shared = new Set([...led, ...stylesOfAll(led)]);
       const runningForAll = runningWithAll(first);
+      const users = new Set([...runningForAll, ...led]);
+      const candidates = new Set<string>();
       return {
         shared: hashes(shared, [], nothing),
         items: Object.fromEntries(
@@ -876,6 +884,9 @@ export function createSourceReader({
                 !own.has(file) &&
                 !shared.has(file),
             );
+            for (const file of leftOut) candidates.add(file);
+            for (const file of [...own, ...runningWithAll([entry])])
+              users.add(file);
             return [
               id,
               {
@@ -885,7 +896,36 @@ export function createSourceReader({
             ];
           }),
         ),
+        // The items above fill both sets.
+        takes: takenBy(users, candidates),
       };
+    }
+
+    function takenBy(
+      users: ReadonlySet<string>,
+      candidates: ReadonlySet<string>,
+    ): ShownSources["takes"] {
+      const taken: ShownSources["takes"] = new Map();
+      for (const user of users) {
+        const own = new Map<string, ReadonlySet<string> | null>();
+        for (const entry of load(user)?.imports ?? []) {
+          if (entry.isSearched || entry.isType) continue;
+          const { text, names } = entry;
+          for (const target of files.resolveAll(text, user, false, entry)) {
+            if (target.kind !== "file" || !candidates.has(target.file))
+              continue;
+            const before = own.get(target.file);
+            own.set(
+              target.file,
+              before === null || !names
+                ? null
+                : new Set([...(before ?? []), ...names]),
+            );
+          }
+        }
+        if (own.size > 0) taken.set(user, own);
+      }
+      return taken;
     }
 
     /** Adds what an approval from 0.5.0 can have, when that is something else. */

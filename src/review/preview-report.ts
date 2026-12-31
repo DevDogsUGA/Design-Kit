@@ -25,6 +25,11 @@ export interface PreviewReport {
      * builder runs, or for a style sheet.
      */
     importers?: string[];
+    /**
+     * By importer, the names that its finished code takes. An importer is missing
+     * when it can use every name, or when nobody can say.
+     */
+    names?: Record<string, string[]>;
   }[];
   /**
    * The files that a page asked for and has not named, while the request is open
@@ -48,6 +53,16 @@ export const EMPTY_REPORT: PreviewReport = {
 const readText = (value: unknown): string | null =>
   typeof value === "string" ? value : null;
 
+function readNames(value: unknown): Record<string, string[]> | null {
+  if (!isRecord(value)) return null;
+  const found = Object.entries(value).map(([file, names]) => ({
+    ...{ file: resolve(file), names: readList(names, readText) },
+  }));
+  return Object.fromEntries(
+    found.flatMap(({ file, names }) => (names ? [[file, names]] : [])),
+  );
+}
+
 /** Null for an answer that the addon of this version did not write. */
 export function parseReport(value: unknown): PreviewReport | null {
   if (!isRecord(value)) return null;
@@ -58,13 +73,15 @@ export function parseReport(value: unknown): PreviewReport | null {
     if (stories === null && entry.stories !== null) return null;
     const nearStories = readList(entry.nearStories ?? [], readText);
     const importers = readList(entry.importers ?? [], readText);
-    if (nearStories === null || importers === null) return null;
+    const names = readNames(entry.names ?? {});
+    if (nearStories === null || importers === null || names === null)
+      return null;
     // The addon writes a path with forward slashes, also on Windows.
     return {
       ...{ file: resolve(entry.file), stories },
       ...(nearStories.length > 0 && { nearStories }),
       ...(entry.importers !== undefined && {
-        importers: importers.map((file) => resolve(file)),
+        ...{ importers: importers.map((file) => resolve(file)), names },
       }),
     };
   });

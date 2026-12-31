@@ -196,6 +196,8 @@ const imports = (graph: Record<string, string[]>): PreviewReport => ({
   files: Object.entries(graph).map(([path, importers]) => ({
     ...{ file: at(path), stories: ["form--default"] },
     importers: importers.map(at),
+    // Each one takes the button, which is what the reader finds too.
+    names: Object.fromEntries(importers.map((one) => [at(one), ["Button"]])),
   })),
 });
 

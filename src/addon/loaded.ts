@@ -4,6 +4,7 @@
  */
 import type { PageLoads } from "../review/frame-messages";
 import type { PreviewReport } from "../review/preview-report";
+import type { Importers } from "./module-graph";
 import {
   cleanAddress,
   fileAtAddress,
@@ -75,7 +76,7 @@ interface Page {
 export function createLoadedFiles(
   root: string,
   files: Pick<PreviewFiles, "sourcesOf">,
-  importersOf: (file: string) => string[] | null = () => null,
+  importersOf: (file: string) => Importers | null = () => null,
 ): LoadedFiles {
   const loaded = new Map<string, LoadedFile>();
   const pages = new Map<string, Page>();
@@ -191,7 +192,13 @@ export function createLoadedFiles(
             ...(stories.size > 0 ? [nameStories(file, stories, near)] : []),
             // Another page can have asked for it, and has not said so yet.
             ...(isOpen ? [{ file, stories: null }] : []),
-          ].map((entry) => ({ ...entry, ...(importers && { importers }) }));
+          ].map((entry) => ({
+            ...entry,
+            ...(importers && {
+              importers: importers.files,
+              names: importers.names,
+            }),
+          }));
         }),
         asked: [...askedAt].map(([file, at]) => ({ file, at })),
         events: [...events.values()],

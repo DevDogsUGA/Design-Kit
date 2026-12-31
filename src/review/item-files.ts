@@ -877,16 +877,16 @@ export function createItemFiles({
       ]);
       const isListed = (file: string) =>
         [own, shown.shared].some((list) => Object.hasOwn(list, keyOf(file)));
-      const leftOut = confirmLeftOut({
+      const { leftOut, usedIndexes } = confirmLeftOut({
         candidates: shown.items[id]?.leftOut ?? [],
+        takes: shown.takes,
         loaded: new Set([...mine, ...near, ...nobody]),
         listed: [...Object.keys(own), ...Object.keys(shown.shared)].map(pathOf),
         isListed,
         hasOpenImport,
       });
-      const isMine = (file: string) => {
-        return !leftOut.has(file) && !isListed(file);
-      };
+      const isMine = (file: string) =>
+        !leftOut.has(file) && (usedIndexes.has(file) || !isListed(file));
       const isUnknown = (file: string) => !known.has(file);
       const named = new Set(mine.filter(isMine));
       files.set(id, [...named]);
@@ -918,46 +918,79 @@ export function createItemFiles({
    * uses other names, or for another one of them. The builder says who imports a
    * file. When it does not, or when a file of the item has an import that no
    * builder follows, a candidate can be there for the item, so it counts.
+   *
+   * An index file on the list of the item has the hash of the names that the
+   * reader finds. The builder can know more: an alias, a glob or a plugin leads
+   * there too. Then every file behind it counts, and so do its own bytes, because
+   * it can lead to another file later.
    */
   function confirmLeftOut({
     candidates,
+    takes,
     loaded,
     listed,
     isListed,
     hasOpenImport,
   }: {
     candidates: readonly string[];
+    takes: ShownSources["takes"];
     /** What the pages of the item loaded, or what they can have loaded. */
     loaded: ReadonlySet<string>;
     listed: readonly string[];
     /** True for a file on the list. A candidate is there only for its names. */
     isListed: (file: string) => boolean;
     hasOpenImport: (file: string) => boolean;
-  }): ReadonlySet<string> {
+  }): { leftOut: ReadonlySet<string>; usedIndexes: ReadonlySet<string> } {
     const all = new Set(candidates.filter((file) => loaded.has(file)));
-    if (all.size === 0) return all;
+    const listedIndexes = [...all].filter(isListed);
     const others = [...loaded].filter((file) => !all.has(file));
-    if ([...listed, ...others].some(hasOpenImport)) return new Set();
-    const reported = new Map(
-      report.files.map((entry) => [entry.file, entry.importers]),
-    );
-    const indexes = new Set([...all].filter(isListed));
+    if ([...listed, ...others].some(hasOpenImport))
+      return { leftOut: new Set(), usedIndexes: new Set(listedIndexes) };
+    const reported = new Map(report.files.map((entry) => [entry.file, entry]));
+    /** The index files of which the item takes only what the reader knows. */
+    const indexes = new Set(listedIndexes);
     const left = new Set([...all].filter((file) => !indexes.has(file)));
+    /** Only the page of another item has it. */
+    const isElsewhere = (importer: string) =>
+      reported.has(importer) && !loaded.has(importer);
+    const isBeside = (importer: string) =>
+      left.has(importer) || isElsewhere(importer);
     const isHarmless = (importer: string) =>
-      left.has(importer) ||
-      indexes.has(importer) ||
-      // Only the page of another item has it.
-      (reported.has(importer) && !loaded.has(importer));
-    for (let size = -1; size !== left.size;) {
-      size = left.size;
+      isBeside(importer) || indexes.has(importer);
+    /** No importer takes a name from it that the reader does not know. */
+    const isKnown = (index: string): boolean => {
+      const { importers = [], names = {} } = reported.get(index) ?? {};
+      return (
+        !importers.every(isElsewhere) &&
+        importers.every((importer) => {
+          if (isBeside(importer)) return true;
+          const expected = takes.get(importer)?.get(index);
+          if (expected === undefined) return false;
+          // What another index file takes counts only when the item uses it.
+          if (listedIndexes.includes(importer) && !indexes.has(importer))
+            return false;
+          const taken = names[importer];
+          return (
+            expected === null ||
+            (taken !== undefined && taken.every((name) => expected.has(name)))
+          );
+        })
+      );
+    };
+    for (let size = -1; size !== left.size + indexes.size;) {
+      size = left.size + indexes.size;
+      for (const index of indexes) if (!isKnown(index)) indexes.delete(index);
       for (const file of left) {
-        const importers = reported.get(file) ?? [];
+        const { importers = [] } = reported.get(file) ?? {};
         const here = importers.filter((one) => loaded.has(one));
         if (here.length === 0 || !importers.every(isHarmless))
           left.delete(file);
       }
     }
-    return new Set([...left, ...indexes]);
+    return {
+      leftOut: new Set([...left, ...indexes]),
+      usedIndexes: new Set(listedIndexes.filter((file) => !indexes.has(file))),
+    };
   }
 
   function listMoved(from: Snapshot): string[] {
