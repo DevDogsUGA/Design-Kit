@@ -504,6 +504,84 @@ describe("the queue of check results", () => {
   });
 });
 
+describe("a run of checks when Storybook starts again", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const tablet = "plain/tablet/light";
+  const item = { id: "tag", file: "tag.stories.tsx" };
+  const all: VariationKey[] = [phone, desktop, tablet];
+  function open() {
+    const page = start();
+    // The studio says this when it opens.
+    page.queue.updateRun(0);
+    page.queue.begin(item, all);
+    return page;
+  }
+  /** The first two results are saved, and the last one waits for its answer. */
+  async function startRun() {
+    const page = open();
+    page.add([]);
+    await page.report([], desktop);
+    await page.answer();
+    await page.report([], tablet);
+    return page;
+  }
+
+  it.each(["the change of a file", "the restart"])(
+    "repeats all of it when %s holds up its last result",
+    async (cause) => {
+      const page = await startRun();
+      if (cause === "the restart") page.restart(true);
+      else page.stale(true);
+      await page.answer();
+      page.queue.updateRun(1);
+      // The change can have taken back the two results that were saved.
+      expect([...new Set(page.again)].sort()).toEqual([...all].sort());
+      const { length } = page.again;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(page.again).toHaveLength(length);
+    },
+  );
+  it("repeats all of it when a preview has no result yet", async () => {
+    const page = open();
+    await page.report([]);
+    await page.answer();
+    page.queue.updateRun(1);
+    expect(page.again).toEqual(all);
+    // Storybook can start twice after one edit.
+    page.queue.updateRun(2);
+    expect(page.again).toEqual([...all, ...all]);
+  });
+  it("counts no answer about the run before", async () => {
+    const page = await startRun();
+    page.queue.updateRun(1);
+    page.again.length = 0;
+    await page.answer();
+    page.openNext();
+    page.add([]);
+    await page.report([], desktop);
+    await page.answer();
+    page.queue.updateRun(2);
+    expect(page.again).toEqual(all);
+  });
+  it("repeats nothing of a run whose results are all saved", async () => {
+    const page = await startRun();
+    await page.answer();
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([]);
+  });
+  it("does not wait for a variation that gave no result", async () => {
+    const page = open();
+    page.add([]);
+    await page.report([], desktop);
+    await page.answer();
+    page.queue.skip(item, tablet);
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([]);
+  });
+});
+
 describe("what a finished story says about its checks", () => {
   const finished = {
     report: null,

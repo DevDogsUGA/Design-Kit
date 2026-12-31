@@ -13,7 +13,12 @@ import type { ReviewState, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
 import type { DeviceSize, ReviewProject, StorybookState } from "../project";
 import type { Act, Failure } from "./data";
-import { createReportQueue, type Report } from "./reports";
+import {
+  type AskedCheck,
+  createReportQueue,
+  type Report,
+  type ReportQueue,
+} from "./reports";
 import { findAfterMove } from "./status";
 import { StoryFrame, type StoryResult } from "./story-frame";
 
@@ -42,7 +47,7 @@ export function useChecks(
   const [failure, setFailure] = useState<Failure | null>(null);
   const [isAxeMissing, setAxeMissing] = useState(false);
   /** Checks to run again when no other check and no approval runs. */
-  const [asked, setAsked] = useState<readonly Asked[]>([]);
+  const [asked, setAsked] = useState<readonly AskedCheck[]>([]);
   const [queue] = useState(() =>
     createReportQueue(act, {
       onFailure: setFailure,
@@ -68,7 +73,7 @@ export function useChecks(
     project,
     state,
     storybook,
-    actions,
+    { ...actions, begin: queue.begin, skip: queue.skip },
     { list: asked, set: setAsked },
   );
   return {
@@ -76,8 +81,6 @@ export function useChecks(
     ...{ checks, frames },
   };
 }
-
-type Asked = Pick<Report, "item" | "variation" | "isAsked">;
 
 export interface CheckRun {
   /** Null while nothing runs. */
@@ -109,10 +112,14 @@ function useCheckRun(
   { storybook, colorSchemes, devices, items }: ReviewProject,
   state: ReviewState | null,
   { run: storybookRun, isStarting }: StorybookState,
-  { report }: Pick<Reports, "report">,
+  {
+    report,
+    begin,
+    skip,
+  }: Pick<Reports, "report"> & Pick<ReportQueue, "begin" | "skip">,
   asked: {
-    list: readonly Asked[];
-    set: Dispatch<SetStateAction<readonly Asked[]>>;
+    list: readonly AskedCheck[];
+    set: Dispatch<SetStateAction<readonly AskedCheck[]>>;
   },
 ): CheckRun & { frames: ReactNode } {
   const [running, setRunning] = useState<Running | null>(null);
@@ -136,15 +143,25 @@ function useCheckRun(
       });
   }, [running, review, state]);
   useEffect(() => {
+    // All that is left has to run again, so the run starts from its beginning.
+    const isAskedAgain = ({ key }: Variation) =>
+      asked.list.some(
+        ({ item, variation }) =>
+          item.id === running?.item.id && variation === key,
+      );
+    if (running && running.left.length > 0 && running.left.every(isAskedAgain))
+      setRunning(null);
+  }, [running, asked.list]);
+  useEffect(() => {
     const [first] = asked.list;
     if (running || !first || !state || state.approving) return;
-    const isSame = ({ item }: Asked) => item.id === first.item.id;
+    const isSame = ({ item }: AskedCheck) => item.id === first.item.id;
     asked.set((before) => before.filter((other) => !isSame(other)));
     const item = findAfterMove(first.item, items);
     const now = item && state.items[item.id];
     if (!now) return;
     const again = asked.list.filter(isSame);
-    const keysOf = (list: readonly Asked[]) =>
+    const keysOf = (list: readonly AskedCheck[]) =>
       list.map(({ variation }) => variation);
     const keys = keysOf(again);
     run(
@@ -181,12 +198,12 @@ function useCheckRun(
     if (!lanes.has(lane)) lanes.set(lane, variation);
   }
   return {
-    start: (item, variations) =>
-      run(
-        item,
-        variations,
-        variations.map(({ key }) => key),
-      ),
+    start(item, variations) {
+      if (running) return;
+      const keys = variations.map(({ key }) => key);
+      begin(item, keys);
+      run(item, variations, keys);
+    },
     missed,
     progress: running && {
       item: running.item.id,
@@ -214,7 +231,10 @@ function useCheckRun(
               });
               settle(variation.key, false);
             }}
-            onMiss={() => settle(variation.key, true)}
+            onMiss={() => {
+              skip(item, variation.key);
+              settle(variation.key, true);
+            }}
           />
         ))}
       </CheckFrames>

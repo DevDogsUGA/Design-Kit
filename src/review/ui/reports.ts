@@ -25,6 +25,9 @@ export interface Report {
   isAsked?: boolean;
 }
 
+/** A variation whose check has to run. */
+export type AskedCheck = Pick<Report, "item" | "variation" | "isAsked">;
+
 /** The text of a check that stays open, because axe should have sent a report. */
 export const NO_AXE_REPORT = "Axe sent no report.";
 
@@ -79,6 +82,14 @@ export function issuesOf(story: {
 }
 
 export interface ReportQueue {
+  /**
+   * The reviewer runs these checks. When Storybook starts again before all of
+   * them are saved, all of them run again, because the edit behind the restart
+   * can have taken back the ones that were saved.
+   */
+  begin: (item: Report["item"], variations: readonly VariationKey[]) => void;
+  /** A variation of such a run gave no result in time. */
+  skip: (item: Report["item"], variation: VariationKey) => void;
   add: (report: Report) => void;
   /** Sends everything now. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
@@ -98,7 +109,7 @@ export function createReportQueue(
      * files, or another studio found something newer. So nobody may send them
      * again, and their checks must run again. A draft can have a new id.
      */
-    onUnsaved: (reports: Report[]) => void;
+    onUnsaved: (reports: AskedCheck[]) => void;
   },
 ): ReportQueue {
   let state: ReviewState | null = null;
@@ -107,6 +118,15 @@ export function createReportQueue(
   const parked = new Map<
     string,
     { run: number; reports: Map<string, Report> }
+  >();
+  /** By item id. What the reviewer asked for, until all of it is saved. */
+  const runs = new Map<
+    string,
+    {
+      item: Report["item"];
+      variations: Set<VariationKey>;
+      left: Set<VariationKey>;
+    }
   >();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<Failure | null> | null = null;
@@ -118,7 +138,7 @@ export function createReportQueue(
   let failure: (Failure & { revision: number; isQuiet: boolean }) | null = null;
   let pause: ReturnType<typeof setTimeout> | undefined;
 
-  const nameOf = ({ item, variation }: Report) => `${item.id} ${variation}`;
+  const nameOf = ({ item, variation }: AskedCheck) => `${item.id} ${variation}`;
   /** The variation has other code now, or its color scheme left the app. */
   const isOther = (now: ReviewState, { item, variation, result }: Report) =>
     now.items[item.id]?.code !== result.code ||
@@ -139,6 +159,11 @@ export function createReportQueue(
   }
   function lose(report: Report) {
     unsaved.set(nameOf(report), { ...report, runsAgain: false });
+  }
+  function settle(id: string, variations: readonly VariationKey[]) {
+    const known = runs.get(id);
+    for (const variation of variations) known?.left.delete(variation);
+    if (known?.left.size === 0) runs.delete(id);
   }
   function runAgain() {
     clearTimeout(pause);
@@ -188,6 +213,11 @@ export function createReportQueue(
         run,
       );
       const now = outcome.state;
+      if (outcome.ok && run === (currentRun ?? run))
+        settle(
+          item,
+          batch.map(({ variation }) => variation),
+        );
       if (!outcome.ok && outcome.isStale) {
         if (currentRun !== null && currentRun > run) handlers.onUnsaved(batch);
         else {
@@ -259,16 +289,37 @@ export function createReportQueue(
     timer ??= setTimeout(() => void flush(), GATHER_MS);
   }
   return {
+    begin(item, variations) {
+      const [asked, left] = [new Set(variations), new Set(variations)];
+      runs.set(item.id, { item, variations: asked, left });
+    },
+    skip(item, variation) {
+      runs.get(item.id)?.variations.delete(variation);
+      settle(item.id, [variation]);
+    },
     add,
     flush,
     update: take,
     updateRun(run) {
+      const isNew = currentRun !== null && run > currentRun;
       currentRun = run;
       for (const [item, held] of parked)
         if (held.run < run) {
           parked.delete(item);
           handlers.onUnsaved([...held.reports.values()]);
         }
+      if (!isNew) return;
+      for (const known of runs.values()) {
+        known.left = new Set(known.variations);
+        const checks = [...known.variations].map((variation) => ({
+          ...{ item: known.item, variation, isAsked: true },
+        }));
+        for (const name of checks.map(nameOf)) {
+          const report = unsaved.get(name);
+          if (report) unsaved.set(name, { ...report, runsAgain: true });
+        }
+        handlers.onUnsaved(checks);
+      }
     },
     stop() {
       clearTimeout(timer);
