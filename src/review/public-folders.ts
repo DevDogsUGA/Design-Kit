@@ -84,7 +84,14 @@ export function listPublicFilesOnDisk(appDir: string): PublicFilesOnDisk {
   const starts = [
     { folder: join(appDir, "public"), prefix: "" },
     ...foldersInConfigs(
-      { list: () => configs, readText: (file) => readFileSync(file, "utf8") },
+      {
+        list: () => configs,
+        // A read of a named pipe may never end.
+        readText: (file) =>
+          statSync(file, { throwIfNoEntry: false })?.isFile()
+            ? readFileSync(file, "utf8")
+            : undefined,
+      },
       appDir,
     ),
   ].filter(({ folder }) => !isInside(folder, join(appDir, "src")));

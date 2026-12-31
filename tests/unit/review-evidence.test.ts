@@ -5,10 +5,12 @@
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -497,6 +499,94 @@ it("counts again when the reader learns that a loaded file belongs to another it
   component("ui/fresh", "// fresh");
   expect(await ask(book, await markOf(book, "ui-tooltip"))).toMatchObject({
     ok: true,
+  });
+});
+
+describe("a path without a file (F6, F7)", () => {
+  /** What the server would start Storybook again for. */
+  async function changeOf(book: ReviewBook, item: string) {
+    const seen: unknown[] = [];
+    await itemFiles.look();
+    await book.inspectPreviews([{ item, isAsked: true }], ([preview]) =>
+      seen.push(preview?.change),
+    );
+    expect(seen).toHaveLength(1);
+    return seen[0];
+  }
+  const link = (path: string, target: string) =>
+    symlinkSync(join(root, target), at(path));
+
+  it.each<[string, string | null, () => unknown]>([
+    [
+      "a file that got another ending without `git add`",
+      null,
+      () => {
+        execFileSync("git", ["add", "-A"], { cwd: root });
+        renameSync(at("src/ui/label.ts"), at("src/ui/label.tsx"));
+      },
+    ],
+    [
+      "a public link to nothing",
+      "public/gone.svg",
+      () => link("public/gone.svg", "later"),
+    ],
+    [
+      "an `.env.local` that links to nothing",
+      ".env.local",
+      () => link(".env.local", "later"),
+    ],
+    ...(process.platform === "win32"
+      ? []
+      : ([
+          [
+            "an `.env` that is a named pipe",
+            null,
+            () => execFileSync("mkfifo", [at(".env")]),
+          ],
+          [
+            "a `tsconfig.app.json` that is a named pipe",
+            null,
+            () => execFileSync("mkfifo", [at("tsconfig.app.json")]),
+          ],
+        ] satisfies [string, null, () => unknown][])),
+  ])(
+    "changes nothing, and counts when a file is there: %s",
+    { timeout: 15_000 },
+    async (_, path, prepare) => {
+      write("later-source", "1");
+      write("src/ui/label.ts", "export const Label = 1;\n");
+      write(
+        "src/ui/button.tsx",
+        'import { Label } from "./label";\nexport const Button = () => Label;\n',
+      );
+      await prepare();
+      const book = await openStarted();
+      for (let run = 0; run < 2; run += 1) {
+        expect(await changeOf(book, "ui-button")).toBeNull();
+        await finish(book, "ui-button");
+        expect(await has(book, "ui-button")).toEqual(BOTH);
+        await start();
+      }
+      if (path === null) return;
+      // The file behind the link is older than the start.
+      linkSync(at("later-source"), join(root, "later"));
+      expect(await changeOf(book, "ui-button")).toMatchObject({ file: path });
+      expect(await ask(book, await markOf(book, "ui-button"))).toMatchObject({
+        isStale: true,
+      });
+      await start();
+      expect(await changeOf(book, "ui-button")).toBeNull();
+    },
+  );
+
+  it("still counts a file that goes away after the start", async () => {
+    execFileSync("git", ["add", "-A"], { cwd: root });
+    const book = await openStarted();
+    expect(await changeOf(book, "ui-button")).toBeNull();
+    rmSync(at("src/ui/button.css"));
+    expect(await changeOf(book, "ui-button")).toMatchObject({
+      file: "src/ui/button.css",
+    });
   });
 });
 

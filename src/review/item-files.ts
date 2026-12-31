@@ -119,6 +119,11 @@ interface Snapshot {
   startedAt: number | null;
   /** By absolute path. Every file that Git does not ignore, and more. */
   stamps: Map<string, string>;
+  /**
+   * The paths of the lists without a regular file: a link to nothing, a named
+   * pipe, or a file that Git still has and somebody deleted.
+   */
+  absent: Set<string>;
   /** The files that Git does not ignore. */
   known: Set<string>;
   settings: string[];
@@ -231,7 +236,9 @@ export function createItemFiles({
   }
 
   async function lookAtPackages(): Promise<PackageFiles> {
-    known = await listKnown();
+    const { stamps } = await stampAll(await listKnown());
+    // Git still names a file that somebody deleted or renamed.
+    known = new Set(stamps.keys());
     const next = await readPackageFiles({
       ...{ root, appDir, run },
       folders: foldersOf(known),
@@ -239,6 +246,22 @@ export function createItemFiles({
     if (packages?.hash !== next.hash) packagesChangedAt = Date.now();
     packages = next;
     return next;
+  }
+
+  async function stampAll(files: Iterable<string>) {
+    const stamps = new Map<string, string>();
+    const absent = new Set<string>();
+    let turn = performance.now();
+    for (const file of files) {
+      const stamp = stampOf(file);
+      if (stamp === null) absent.add(file);
+      else stamps.set(file, stamp);
+      if (performance.now() - turn > TURN_MS) {
+        await nextTurn();
+        turn = performance.now();
+      }
+    }
+    return { stamps, absent };
   }
 
   function look(): Promise<PackageFiles> {
@@ -275,7 +298,10 @@ export function createItemFiles({
     const stat = statSync(file, { throwIfNoEntry: false });
     const before = from.stamps.get(file);
     const change = (at: number) => ({ file: keyOf(file), at });
-    if (!stat?.isFile()) return change(noteTime(from, file));
+    if (!stat?.isFile())
+      return from.absent.has(file) ? null : change(noteTime(from, file));
+    // The file behind a link can be older than the start.
+    if (from.absent.has(file)) return change(noteTime(from, file));
     if (before !== undefined)
       return before === stampFrom(stat) ? null : change(stat.ctimeMs);
     // It joined the list later, so only its time can say when it changed.
@@ -284,9 +310,9 @@ export function createItemFiles({
       : change(stat.ctimeMs);
   }
 
-  /** A file that is gone has no time, so this gives the first look at that. */
+  /** For a file that came or went without a time of its own: the first look. */
   function noteTime(from: Snapshot, file: string): number {
-    const name = `gone ${file}`;
+    const name = `${isRegular(file) ? "came" : "gone"} ${file}`;
     const before = from.noted.get(name);
     if (before) return before.at;
     const at = Date.now();
@@ -382,7 +408,10 @@ export function createItemFiles({
     const changeAt = (file: string): ChangedFile | null => {
       let change = changes.get(file);
       if (change === undefined) {
-        const event = report.events.findLast((entry) => entry.file === file);
+        const isAbsent = from.absent.has(file) && !isRegular(file);
+        const event = isAbsent
+          ? undefined
+          : report.events.findLast((entry) => entry.file === file);
         const stamp = changeOf(from, file);
         change = newest([
           stamp,
@@ -737,9 +766,9 @@ export function createItemFiles({
   function listMoved(from: Snapshot): string[] {
     const found = new Set<string>();
     for (const file of known ?? []) if (!from.known.has(file)) found.add(file);
-    for (const file of from.known) if (!statOf(file)) found.add(file);
+    for (const file of from.known) if (!isRegular(file)) found.add(file);
     for (const { kind, file } of report.events) {
-      const isThere = statOf(file) !== undefined;
+      const isThere = isRegular(file);
       // A save through another name also reports a file that was there before.
       if (from.stamps.has(file) !== isThere) found.add(file);
       else if (!isThere && kind === "add") found.add(file);
@@ -753,26 +782,19 @@ export function createItemFiles({
       const settings = listSettings();
       const { files: publicFiles } = listPublicFilesOnDisk(appDir);
       const files = await listKnown();
-      const stamps = new Map<string, string>();
-      let turn = performance.now();
-      for (const file of new Set([
-        ...files,
-        ...settings,
-        ...publicFiles,
-        ...listStorybook(appDir),
-      ])) {
-        const stamp = stampOf(file);
-        if (stamp !== null) stamps.set(file, stamp);
-        if (performance.now() - turn > TURN_MS) {
-          await nextTurn();
-          turn = performance.now();
-        }
-      }
+      const { stamps, absent } = await stampAll(
+        new Set([
+          ...files,
+          ...settings,
+          ...publicFiles,
+          ...listStorybook(appDir),
+        ]),
+      );
       const next = await look();
       report = EMPTY_REPORT;
       snapshot = {
         startedAt: null,
-        ...{ stamps, settings, publicFiles, packages: next },
+        ...{ stamps, absent, settings, publicFiles, packages: next },
         known: new Set([...files].filter((file) => stamps.has(file))),
         first: new Map(),
         firstShared: null,
@@ -802,6 +824,8 @@ export function createItemFiles({
 const componentOf = (story: string) => story.replace(/--.*$/, "");
 
 const statOf = (file: string) => statSync(file, { throwIfNoEntry: false });
+
+const isRegular = (file: string): boolean => statOf(file)?.isFile() === true;
 
 const stampFrom = (stat: Stats): string =>
   `${stat.mtimeMs} ${stat.ctimeMs} ${stat.size} ${stat.ino}`;
@@ -834,6 +858,8 @@ function listStorybook(appDir: string): string[] {
 
 /** The files that `extends` and `references` of a tsconfig file name. */
 function basesOf(file: string): string[] {
+  // Nobody may write to a named pipe, and then a read never ends.
+  if (!isRegular(file)) return [];
   let text: string;
   try {
     text = readFileSync(file, "utf8");
@@ -852,5 +878,5 @@ function basesOf(file: string): string[] {
       const base = resolve(dirname(file), path);
       return [base, `${base}.json`, join(base, "tsconfig.json")];
     })
-    .filter((path) => statOf(path)?.isFile() === true);
+    .filter(isRegular);
 }
