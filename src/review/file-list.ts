@@ -12,13 +12,10 @@ export const PACKAGES_PATH = "node_modules";
  */
 export const SETTING_NAMES = "names of settings";
 /**
- * Not a path. The names of the public files that share their address with another
- * one. A new public file changes a preview only when something already asked for
- * its address, and an earlier mark is about a preview without that file. So no
- * other new public file counts. With a second file at an address, the answer to
- * the same question can be another one.
+ * Not a path. The names of the public files. A story can ask for one that is not
+ * there, and show something in its place.
  */
-export const RIVAL_NAMES = "names of public files with the same address";
+export const PUBLIC_NAMES = "names of public files";
 
 export const hashOfNames = (names: readonly string[]): string =>
   sha256([...names].sort().join("\n"));

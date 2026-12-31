@@ -25,7 +25,6 @@ import {
   resolveExportsSubpath,
   splitPackageSpecifier,
 } from "../core/theme-files";
-import { APPROVALS_FOLDER, DESIGN_FILE_NAME } from "../review/contract";
 
 /** As in Vite's `resolve.alias`. */
 export interface Alias {
@@ -50,16 +49,6 @@ export function pathKey(
 ): string {
   const normalized = toPosixPath(file);
   return platform === "win32" ? normalized.toLowerCase() : normalized;
-}
-
-/** The studio writes these at every action, and no preview shows them. */
-export function isOwnFile(path: string): boolean {
-  const parts = toPosixPath(path).split("/");
-  return (
-    parts.at(-1) === DESIGN_FILE_NAME ||
-    parts.includes(".design-kit") ||
-    parts.includes(APPROVALS_FOLDER)
-  );
 }
 
 export function readText(file: string): string | null {

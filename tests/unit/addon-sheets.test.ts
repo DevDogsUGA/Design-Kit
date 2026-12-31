@@ -1,4 +1,4 @@
-/** The files that Vite itself adds to a style sheet, with the real compilers. */
+/** What the module graph of the real Vite adds to the report of the addon. */
 import {
   mkdirSync,
   mkdtempSync,
@@ -129,6 +129,75 @@ it.each<[string, string, string, string, InlineConfig]>([
     expect(await report()).not.toContain(at(behind));
     await vite.transformRequest(`/${sheet}`);
     expect(await report()).toEqual([sheet, behind, base].map(at).sort());
+  },
+);
+
+const TIP = "/src/ui/tooltip.tsx";
+it.each<[string, string, boolean]>([
+  ["nothing else", "", false],
+  ["a glob (F3)", 'export const a = import.meta.glob("./ui/*.tsx");', true],
+  [
+    "a computed path (F3)",
+    "export const a = (name: string) => import(`./ui/${name}.tsx`);",
+    true,
+  ],
+  [
+    "an alias from a helper (F3)",
+    'export { Tooltip } from "parts/tooltip";',
+    true,
+  ],
+  [
+    "an alias over an installed package (B3)",
+    'export { Tooltip } from "widgets/tooltip";',
+    true,
+  ],
+  [
+    "a glob over other files (B4)",
+    'export const a = import.meta.glob("./locales/*.ts");',
+    false,
+  ],
+  [
+    "an import that only a plugin finds (B4)",
+    'export { default as Link } from "next/link";',
+    false,
+  ],
+])(
+  "says who imports a script when the item has %s",
+  async (_, code, isImported) => {
+    write("node_modules/widgets/package.json", '{ "name": "widgets" }');
+    write("node_modules/widgets/tooltip.js", "export const Tooltip = 0;\n");
+    write("src/link.ts", "export default 1;\n");
+    write("src/locales/en.ts", "export default {};\n");
+    write("src/ui/tooltip.tsx", "export const Tooltip = 1;\n");
+    write("src/ui/index.ts", 'export { Tooltip } from "./tooltip";\n');
+    write("src/form.tsx", `import "./ui";\n${code}\n`);
+    const vite = await start({
+      resolve: {
+        alias: [
+          { find: /^parts\/(.*)$/, replacement: at("src/ui/$1.tsx") },
+          { find: "widgets/tooltip", replacement: at("src/ui/tooltip.tsx") },
+        ],
+      },
+      plugins: [
+        {
+          name: "link",
+          enforce: "pre",
+          resolveId: (id) => (id === "next/link" ? at("src/link.ts") : null),
+        },
+      ],
+    });
+    await report();
+    for (const url of ["/src/form.tsx", "/src/ui/index.ts", TIP]) {
+      await ask(url);
+      await vite.transformRequest(url);
+    }
+    const found = parseReport(JSON.parse(await ask(PREVIEW_FILES_PATH)));
+    const tip = found?.files.find(
+      ({ file }) => file === at("src/ui/tooltip.tsx"),
+    );
+    expect(tip?.importers?.toSorted()).toEqual(
+      [...(isImported ? ["src/form.tsx"] : []), "src/ui/index.ts"].map(at),
+    );
   },
 );
 

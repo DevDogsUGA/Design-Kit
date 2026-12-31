@@ -50,8 +50,8 @@ import { splitPackageSpecifier } from "../core/theme-files";
 import { runCommand, sha256 } from "../core/transaction";
 import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside } from "./commit-files";
-import { hasComputedImports } from "./computed-imports";
 import { APPROVALS_FOLDER } from "./contract";
+import { changesNoPreview, MANAGER_FILE } from "./no-preview-files";
 import { isPlainPackage } from "./package-names";
 import {
   findPackageSources,
@@ -99,8 +99,6 @@ export interface SourceFile {
   css: string | null;
   /** Problems found while reading the file itself, such as an unknown block language. */
   problems?: readonly Problem[];
-  /** Not in a commit. True when it loads files whose paths it computes. */
-  hasComputedImports?: boolean;
   /** Only in a commit. True when code in the file takes `tags` from an object. */
   readsTags?: boolean;
   /**
@@ -201,15 +199,6 @@ export interface OpenFiles {
   isFollowed: (file: string) => boolean;
   /** Where a path of the config leads, such as `paths.theme`. */
   resolvePath: (path: string) => Target;
-  /**
-   * Only without a commit. True when the file can load a file of the app that
-   * `resolveAll` does not name: it computes a path, an import of it leads to
-   * nothing that the reader knows, or it imports a file that Git ignores and that
-   * leads back into the app. A package that somebody has to install is no reason.
-   */
-  canLoadOthers: (file: string) => boolean;
-  /** The files that `canLoadOthers` has read and `state` does not cover. */
-  readBeside: () => ReadonlySet<string>;
 }
 
 export interface SourceFiles {
@@ -278,16 +267,6 @@ const UNUSED_FILE =
  */
 const EMBEDDED_FILE =
   /(?<![\w-])(?=[A-Za-z\d]*[+/])[A-Za-z\d+/]{200,}={0,2}(?![\w-])/g;
-
-/**
- * Files of `.storybook` that no preview loads, unless another one imports them:
- * Storybook's record of its own commands, and the page around the previews. A
- * toolbar there can change a story, and only in that page. No review shows it.
- */
-const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
-/** `folder` is the `.storybook` of the app. */
-export const isManagerFile = (folder: string, file: string): boolean =>
-  isInside(folder, file) && NO_PREVIEW_FILE.test(file.slice(folder.length + 1));
 
 export function createSourceFiles(
   {
@@ -368,10 +347,12 @@ export function createSourceFiles(
   }
 
   const isForNoPreview = (file: string): boolean =>
-    isManagerFile(storybookFolder, file);
+    changesNoPreview(paths.appDir, file);
   /** An approval covers nothing in `.storybook`, so this is only for a commit. */
   const isBesidePreviews = (file: string): boolean =>
-    commit !== undefined && isForNoPreview(file);
+    commit !== undefined &&
+    isInside(storybookFolder, file) &&
+    MANAGER_FILE.test(file.slice(storybookFolder.length + 1));
 
   function readSource(file: string): SourceFile | null {
     if (commit) {
@@ -398,19 +379,13 @@ export function createSourceFiles(
       stamp,
       hash: hashSource(content),
       ...parsed,
-      ...(commit
-        ? parseTags(
-            content,
-            file,
-            isInside(storybookFolder, file),
-            parsed.imports,
-          )
-        : {
-            hasComputedImports:
-              loaderOf(file) === "script" &&
-              !content.includes(0) &&
-              hasComputedImports(content.toString("utf8"), file),
-          }),
+      ...(commit &&
+        parseTags(
+          content,
+          file,
+          isInside(storybookFolder, file),
+          parsed.imports,
+        )),
     };
     cache.set(file, source);
     return source;
@@ -1312,75 +1287,8 @@ export function createSourceFiles(
         return commit.isFile(path) ? follow(path) : describeMissing(path);
       return isFollowed(path) ? { kind: "file", file: path } : NO_TARGET;
     }
-
-    const others = new Map<string, boolean>();
-    const beside = new Set<string>();
-    function canLoadOthers(file: string): boolean {
-      const known = others.get(file);
-      if (known !== undefined) return known;
-      // Two files can import each other.
-      others.set(file, false);
-      const source = load(file);
-      const can =
-        source?.hasComputedImports === true ||
-        (source?.imports ?? []).some((entry) => canLeadElsewhere(entry, file));
-      others.set(file, can);
-      return can;
-    }
-
-    function canLeadElsewhere(entry: ModuleSpecifier, from: string): boolean {
-      // `new URL()` gives an address, and the page runs no code for it.
-      if (entry.isSearched || entry.isType || entry.isUrl) return false;
-      const targets = resolveAll(entry.text, from, false, entry);
-      if (targets.some(({ kind }) => kind === "unknown" || kind === "missing"))
-        return true;
-      if (targets.some(({ kind }) => kind !== "none")) return false;
-      const loader = entry.loader ?? loaderOf(from);
-      const path = withoutQuery(entry.text);
-      if (loader !== "script" || /^(https?:|data:|\/\/)/i.test(path))
-        return false;
-      const wanted = findWanted(path, from, loader);
-      const file = wanted === null ? null : findFile(wanted, loader);
-      if (file !== null) return canIgnoredLoadOthers(file);
-      if (/^[./#]/.test(path)) return true;
-      return !isBuiltin(path) && !isPackage(path, from);
-    }
-
-    /** The reader does not follow a file that Git ignores. */
-    function canIgnoredLoadOthers(file: string): boolean {
-      // Every file of this folder counts for all items already.
-      if (!isInApp(file) || isInside(storybookFolder, file)) return false;
-      beside.add(file);
-      const isScript = (target: Target) =>
-        target.kind === "file" && loaderOf(target.file) === "script";
-      return (
-        canLoadOthers(file) ||
-        (load(file)?.imports ?? []).some(
-          (entry) =>
-            !entry.isType &&
-            !entry.isUrl &&
-            resolveAll(entry.text, file, false, entry).some(isScript),
-        )
-      );
-    }
-
-    /** True for an installed package, and for one that a manifest asks for. */
-    function isPackage(path: string, from: string): boolean {
-      if (finder.find(path, from, "script")) return true;
-      const name = splitPackageSpecifier(path)?.name;
-      if (name === undefined) return false;
-      const end = repository?.root ?? paths.appDir;
-      for (let folder = dirname(from); ; folder = dirname(folder)) {
-        const manifest = join(folder, "package.json");
-        beside.add(manifest);
-        if (asksFor(manifest, name)) return true;
-        if (folder === end || folder === dirname(folder)) return false;
-      }
-    }
-
     const opened: OpenFiles = {
-      ...{ load, withTypes, resolveAll, isFollowed, canLoadOthers },
-      readBeside: () => beside,
+      ...{ load, withTypes, resolveAll, isFollowed },
       resolvePath: resolveConfigPath,
       writesTypes: (file) =>
         load(file)?.hasDecorators === true && settingsFor(file).writesMetadata,
@@ -1531,25 +1439,6 @@ function changeMarks(
       reExports: source.exports.reExports.map(mark),
     },
   };
-}
-
-/** True when the package.json names the package among its dependencies. */
-function asksFor(manifest: string, name: string): boolean {
-  let content: unknown;
-  try {
-    content = JSON.parse(readFileSync(manifest, "utf8"));
-  } catch {
-    return false;
-  }
-  return (
-    isRecord(content) &&
-    [
-      content.dependencies,
-      content.devDependencies,
-      content.peerDependencies,
-      content.optionalDependencies,
-    ].some((list) => isRecord(list) && Object.hasOwn(list, name))
-  );
 }
 
 /** A package.json without `files`, which only says what npm publishes. */

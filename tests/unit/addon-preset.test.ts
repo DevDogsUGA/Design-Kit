@@ -20,7 +20,7 @@ import {
   staticDirs,
   viteFinal,
 } from "../../src/addon/preset";
-import { isOwnFile } from "../../src/addon/preview-files";
+import { changesNoPreview } from "../../src/review/no-preview-files";
 import { parseReport } from "../../src/review/preview-report";
 import {
   EDIT_EVENT,
@@ -221,15 +221,30 @@ describe("the settings of Vite", () => {
   });
 });
 
-describe("isOwnFile", () => {
+describe("changesNoPreview", () => {
   it.each([
     ["/app/.design-kit/review.json", true],
     ["C:\\app\\design-approvals\\ui-button.json", true],
     ["/app/design-review.json", true],
     ["/app/src/design-approvals.tsx", false],
     ["/app/src/card.tsx", false],
+    ["/app/.storybook/tsconfig.tsbuildinfo", true],
+    ["/app/.storybook/manager.tsx", true],
+    ["/app/.storybook/preview.tsx", false],
+    ["/app/.storybook/parts/manager.tsx", false],
+    ["/app/node_modules/.tmp/note", true],
+    ["/app/node_modules/.vite", true],
+    ["/app/src/.cache/colors.ts", false],
   ])("%s: %s", (path, expected) => {
-    expect(isOwnFile(path)).toBe(expected);
+    expect(changesNoPreview("/app", path)).toBe(expected);
+  });
+
+  it("counts the files of a checkout that is in a cache itself", () => {
+    const root = "/work/node_modules/.cache/copy/apps/web";
+    expect(changesNoPreview(root, `${root}/src/card.tsx`)).toBe(false);
+    expect(
+      changesNoPreview(root, "/work/node_modules/.cache/copy/packages/ui/a.ts"),
+    ).toBe(false);
   });
 });
 

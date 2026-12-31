@@ -7,6 +7,7 @@ import type { PreviewReport } from "../review/preview-report";
 import {
   cleanAddress,
   fileAtAddress,
+  isSheet,
   parseDevAddress,
   type PreviewFiles,
 } from "./preview-files";
@@ -58,6 +59,7 @@ interface Page {
 export function createLoadedFiles(
   root: string,
   files: Pick<PreviewFiles, "sourcesOf">,
+  importersOf: (file: string) => string[] | null = () => null,
 ): LoadedFiles {
   const loaded = new Map<string, LoadedFile>();
   const pages = new Map<string, Page>();
@@ -152,11 +154,14 @@ export function createLoadedFiles(
         }
       }
       return {
-        files: [...found].flatMap(([file, { stories, near, isOpen }]) => [
-          ...(stories.size > 0 ? [nameStories(file, stories, near)] : []),
-          // Another page can have asked for it, and has not said so yet.
-          ...(isOpen ? [{ file, stories: null }] : []),
-        ]),
+        files: [...found].flatMap(([file, { stories, near, isOpen }]) => {
+          const importers = isSheet(file) ? null : importersOf(file);
+          return [
+            ...(stories.size > 0 ? [nameStories(file, stories, near)] : []),
+            // Another page can have asked for it, and has not said so yet.
+            ...(isOpen ? [{ file, stories: null }] : []),
+          ].map((entry) => ({ ...entry, ...(importers && { importers }) }));
+        }),
         asked: [...askedAt].map(([file, at]) => ({ file, at })),
         events: [...events.values()],
         extensions: [...extensions],

@@ -22,11 +22,12 @@ import {
   type FileList,
   hashOfNames,
   PACKAGES_PATH,
-  RIVAL_NAMES,
+  PUBLIC_NAMES,
   SETTING_NAMES,
   sortByPath,
 } from "./file-list";
 import type { ReviewItem } from "./items";
+import { changesNoPreview } from "./no-preview-files";
 import {
   changedFolders,
   type PackageFiles,
@@ -34,7 +35,7 @@ import {
 } from "./package-files";
 import { listPublicFilesOnDisk } from "./public-folders";
 import { findRepository } from "./repository";
-import { isManagerFile } from "./source-files";
+import { hasUnfollowedImports } from "./unfollowed-imports";
 import type { ItemSources, ShownSourceReader, ShownSources } from "./sources";
 import { EMPTY_REPORT, type PreviewReport } from "./preview-report";
 import { canTakeOver, listExtensions } from "./takeover";
@@ -171,6 +172,7 @@ export function createItemFiles({
   let looking: Promise<PackageFiles> | null = null;
   let nextLook: Promise<PackageFiles> | null = null;
   const hashes = new Map<string, { stamp: string; hash: string }>();
+  const unfollowed = new Map<string, { stamp: string; has: boolean }>();
 
   // ---- Looking at the disk
 
@@ -185,7 +187,8 @@ export function createItemFiles({
         stdout
           .split("\0")
           .filter(Boolean)
-          .map((name) => join(root, name)),
+          .map((name) => join(root, name))
+          .filter((path) => !changesNoPreview(root, path)),
       );
     const found = new Set<string>();
     const queue = [root];
@@ -194,7 +197,7 @@ export function createItemFiles({
         if (IGNORED_FOLDERS.has(entry.name)) continue;
         const path = join(folder, entry.name);
         if (entry.isDirectory()) queue.push(path);
-        else found.add(path);
+        else if (!changesNoPreview(root, path)) found.add(path);
       }
     return found;
   }
@@ -219,11 +222,8 @@ export function createItemFiles({
 
   /** The settings above and in the app, and what `.storybook` has for previews. */
   function listSettings(): string[] {
-    const storybook = join(appDir, ".storybook");
     const found = new Set([
-      ...listStorybook(appDir).filter(
-        (file) => !isManagerFile(storybook, file),
-      ),
+      ...listStorybook(root, appDir),
       ...foldersAbove().flatMap((folder) =>
         entriesIn(folder)
           .filter(
@@ -296,6 +296,22 @@ export function createItemFiles({
     } catch {
       return null;
     }
+  }
+
+  /** True when the file has an import that the builder does not follow. */
+  function canLoadAny(file: string): boolean {
+    const stamp = stampOf(file);
+    if (stamp === null) return false;
+    const before = unfollowed.get(file);
+    if (before?.stamp === stamp) return before.has;
+    let has = true;
+    try {
+      has = hasUnfollowedImports(readFileSync(file, "utf8"), file);
+    } catch {
+      // It has just gone. The next look says so.
+    }
+    unfollowed.set(file, { stamp, has });
+    return has;
   }
 
   // ---- What changed since the start
@@ -396,12 +412,12 @@ export function createItemFiles({
     config: DesignKitConfig,
   ): Promise<ItemLists> {
     const settings = listSettings();
-    const { files: publicFiles, rivals } = listPublicFilesOnDisk(appDir);
+    const publicFiles = listPublicFilesOnDisk(root, appDir);
     const namesOf = (all: readonly string[]) =>
       hashOfNames(all.filter((file) => stampOf(file) !== null).map(keyOf));
     const names: FileList = {
       [SETTING_NAMES]: namesOf(settings),
-      [RIVAL_NAMES]: namesOf(rivals),
+      [PUBLIC_NAMES]: namesOf(publicFiles),
     };
     const shown = await reader.readShown(
       items,
@@ -621,7 +637,7 @@ export function createItemFiles({
           const isOther = (file: string) => !written.has(file);
           const joined = [
             ...listSettings(),
-            ...listPublicFilesOnDisk(appDir).files,
+            ...listPublicFilesOnDisk(root, appDir),
           ];
           const folders =
             packagesThen && packages
@@ -751,23 +767,25 @@ export function createItemFiles({
     const asked = report.asked?.map(({ file }) => file) ?? [...nobody];
     for (const { id, stories } of items) {
       const own = sources[id]?.files ?? {};
-      const leftOut = new Set(shown.items[id]?.leftOut);
       const pages = new Set(stories.map((story) => componentOf(story.id)));
       const mine = [...pages].flatMap((page) => [
         ...(byComponent.get(page) ?? []),
       ]);
-      const isMine = (file: string) => {
-        const key = keyOf(file);
-        return (
-          !leftOut.has(file) &&
-          !Object.hasOwn(own, key) &&
-          !Object.hasOwn(shown.shared, key)
-        );
-      };
-      const isUnknown = (file: string) => !known.has(file);
       const near = [...pages].flatMap((page) => [
         ...(nearComponent.get(page) ?? []),
       ]);
+      const isListed = (file: string) =>
+        [own, shown.shared].some((list) => Object.hasOwn(list, keyOf(file)));
+      const leftOut = confirmLeftOut({
+        candidates: shown.items[id]?.leftOut ?? [],
+        loaded: new Set([...mine, ...near, ...nobody]),
+        listed: [...Object.keys(own), ...Object.keys(shown.shared)].map(pathOf),
+        isListed,
+      });
+      const isMine = (file: string) => {
+        return !leftOut.has(file) && !isListed(file);
+      };
+      const isUnknown = (file: string) => !known.has(file);
       const named = new Set(mine.filter(isMine));
       files.set(id, [...named]);
       unsure.set(
@@ -793,6 +811,51 @@ export function createItemFiles({
     return { files, unsure, unnamed, open };
   }
 
+  /**
+   * The candidates that the page loads only for an index file of which the item
+   * uses other names, or for another one of them. The builder says who imports a
+   * file. When it does not, or when a file of the item has an import that no
+   * builder follows, a candidate can be there for the item, so it counts.
+   */
+  function confirmLeftOut({
+    candidates,
+    loaded,
+    listed,
+    isListed,
+  }: {
+    candidates: readonly string[];
+    /** What the pages of the item loaded, or what they can have loaded. */
+    loaded: ReadonlySet<string>;
+    listed: readonly string[];
+    /** True for a file on the list. A candidate is there only for its names. */
+    isListed: (file: string) => boolean;
+  }): ReadonlySet<string> {
+    const all = new Set(candidates.filter((file) => loaded.has(file)));
+    if (all.size === 0) return all;
+    const others = [...loaded].filter((file) => !all.has(file));
+    if ([...listed, ...others].some(canLoadAny)) return new Set();
+    const reported = new Map(
+      report.files.map((entry) => [entry.file, entry.importers]),
+    );
+    const indexes = new Set([...all].filter(isListed));
+    const left = new Set([...all].filter((file) => !indexes.has(file)));
+    const isHarmless = (importer: string) =>
+      left.has(importer) ||
+      indexes.has(importer) ||
+      // Only the page of another item has it.
+      (reported.has(importer) && !loaded.has(importer));
+    for (let size = -1; size !== left.size;) {
+      size = left.size;
+      for (const file of left) {
+        const importers = reported.get(file) ?? [];
+        const here = importers.filter((one) => loaded.has(one));
+        if (here.length === 0 || !importers.every(isHarmless))
+          left.delete(file);
+      }
+    }
+    return new Set([...left, ...indexes]);
+  }
+
   function listMoved(from: Snapshot): string[] {
     const found = new Set<string>();
     for (const file of known ?? []) if (!from.known.has(file)) found.add(file);
@@ -810,14 +873,14 @@ export function createItemFiles({
     async takeSnapshot() {
       // The files come before the walk, which can take seconds.
       const settings = listSettings();
-      const { files: publicFiles } = listPublicFilesOnDisk(appDir);
+      const publicFiles = listPublicFilesOnDisk(root, appDir);
       const files = await listKnown();
       const { stamps, absent } = await stampAll(
         new Set([
           ...files,
           ...settings,
           ...publicFiles,
-          ...listStorybook(appDir),
+          ...listStorybook(root, appDir),
         ]),
       );
       const next = await look();
@@ -837,7 +900,10 @@ export function createItemFiles({
       if (snapshot) snapshot.startedAt = Date.now();
     },
     report(next) {
-      report = next;
+      const events = next.events.filter(
+        ({ file }) => !changesNoPreview(root, file),
+      );
+      report = { ...next, events };
     },
     hasReport({ stories }) {
       const pages = new Set(stories.map(({ id }) => componentOf(id)));
@@ -878,14 +944,14 @@ function entriesIn(folder: string) {
   }
 }
 
-function listStorybook(appDir: string): string[] {
+function listStorybook(root: string, appDir: string): string[] {
   const queue = [join(appDir, ".storybook")];
   const found: string[] = [];
   for (let folder = queue.pop(); folder !== undefined; folder = queue.pop())
     for (const entry of entriesIn(folder)) {
       const path = join(folder, entry.name);
       if (entry.isDirectory()) queue.push(path);
-      else found.push(path);
+      else if (!changesNoPreview(root, path)) found.push(path);
     }
   return found;
 }

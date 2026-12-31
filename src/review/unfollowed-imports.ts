@@ -1,19 +1,20 @@
-/** Finds code that loads files whose paths it does not write as a text. */
+/** Finds imports that no builder can follow, because the code computes them. */
 import { nodesIn } from "../core/bindings";
 import { SCRIPT_FILE } from "../core/imports";
 import { loadTs, parseSource } from "../core/stories";
 
 /** Without one of these texts, a file has no such code. */
-const CAN_HAVE = /\bglob(Eager)?\b|\brequire\b|\bimport\s*(\(|\/\*)/;
+const CAN_HAVE = /\brequire\b|\bimport\s*(\(|\/\*)/;
 /** For Vue, Svelte, Astro and MDX files, where a comment counts too. */
 const IN_OTHER_FILES =
-  /\b(import\.meta|Astro)\.glob|\brequire\.context\b|\b(import|require)\s*\((?!\s*(["'])[^"']*\3\s*\))/;
+  /\brequire\.context\b|\b(import|require)\s*\((?!\s*(["'])[^"']*\3\s*\))/;
 
 /**
- * True for `import.meta.glob`, `require.context`, and an `import()` or a
- * `require()` with a computed path. The reader of imports leaves them out.
+ * True for `require.context`, and for an `import()` or a `require()` with a
+ * computed path. Vite follows some of those too, such as a template that starts
+ * with a folder. This does not say which ones, so all of them count.
  */
-export function hasComputedImports(text: string, fileName: string): boolean {
+export function hasUnfollowedImports(text: string, fileName: string): boolean {
   if (!CAN_HAVE.test(text)) return false;
   if (!SCRIPT_FILE.test(fileName)) return IN_OTHER_FILES.test(text);
   const ts = loadTs();
@@ -26,8 +27,6 @@ export function hasComputedImports(text: string, fileName: string): boolean {
     if (isLoader && given[0] && !ts.isStringLiteralLike(given[0])) return true;
     if (!ts.isPropertyAccessExpression(callee)) continue;
     const { expression: owner, name } = callee;
-    if (/^glob(Eager)?$/.test(name.text) && ts.isMetaProperty(owner))
-      return true;
     if (
       name.text === "context" &&
       ts.isIdentifier(owner) &&

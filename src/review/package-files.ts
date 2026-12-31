@@ -16,6 +16,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { toPosixPath } from "../core/stories";
 import { type RunCommand, sha256 } from "../core/transaction";
 import { isInside } from "./commit-files";
+import { changesNoPreview } from "./no-preview-files";
 
 export interface PackageFiles {
   /** By folder with files, a hash of the names, sizes and times in it. */
@@ -39,15 +40,6 @@ export interface PackageFilesOptions {
 
 /** How long a walk works before it lets the server answer. */
 const TURN_MS = 15;
-/** Tools write these while a preview shows, and no preview loads them. */
-const CACHES = new Set([
-  ...[".cache", ".tmp", ".vite", ".vite-temp", ".vitest", ".vitest-cache"],
-]);
-/** The notes of a package manager about its last run. */
-const NOTES =
-  /^\.(modules\.yaml|package-lock\.json|yarn-state\.yml|yarn-integrity|pnpm-workspace-state.*)$/;
-/** A type check writes it, and no preview loads it. */
-const BUILD_INFO = /\.tsbuildinfo$/;
 const PACKAGES = "node_modules";
 
 export async function readPackageFiles({
@@ -78,13 +70,12 @@ export async function readPackageFiles({
       if (visited.has(folder)) continue;
       visited.add(folder);
       const lines: string[] = [];
-      const isPackages = basename(folder) === PACKAGES;
       for (const entry of entriesIn(folder)) {
         const { name } = entry;
         const path = join(folder, name);
-        if (isPackages && (CACHES.has(name) || NOTES.test(name))) continue;
+        if (changesNoPreview(root, path)) continue;
         if (entry.isDirectory()) queue.push(path);
-        else if (!BUILD_INFO.test(name)) {
+        else {
           files += 1;
           const stamp = entry.isSymbolicLink() ? linkStamp(path) : null;
           if (stamp) linked.add(path);
@@ -115,8 +106,9 @@ export async function readPackageFiles({
     // Git knows the other files of the package, and the source reader has them.
     for (const path of await listIgnored(target, run)) {
       if (isInside(appDir, path) || isInside(path, appDir)) continue;
+      if (changesNoPreview(root, path)) continue;
       if (isFolder(path)) await walk(path);
-      else if (!BUILD_INFO.test(path)) {
+      else {
         files += 1;
         found.set(path, fileStamp(statOf(path)));
       }
@@ -216,6 +208,5 @@ async function listIgnored(folder: string, run: RunCommand): Promise<string[]> {
     .split("\0")
     .filter((name) => name !== "")
     .map((name) => join(folder, ...name.split("/").filter(Boolean)))
-    .filter((path) => !path.split(sep).includes(PACKAGES))
-    .filter((path) => basename(path) !== ".design-kit");
+    .filter((path) => !path.split(sep).includes(PACKAGES));
 }

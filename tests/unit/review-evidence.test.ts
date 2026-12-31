@@ -610,6 +610,7 @@ describe("a type check (S1)", () => {
     ["in the repository", "../../node_modules/.tmp/tsconfig.tsbuildinfo"],
     ["in an installed package", "node_modules/react/tsconfig.tsbuildinfo"],
     ["in a linked package", "../../packages/team/dist/tsconfig.tsbuildinfo"],
+    ["next to the config of Storybook (B8)", ".storybook/tsconfig.tsbuildinfo"],
     [
       "in a new folder of a linked package",
       "../../packages/team/dist/.info/tsconfig.tsbuildinfo",
@@ -885,6 +886,8 @@ describe("a saved mark", () => {
     "postcss.config.mjs",
     "vite.config.ts",
     ".storybook/preview-head.html",
+    // A story can have asked for it, and shown what it shows without it (B7).
+    "public/brand.svg",
   ])("goes when %s is new, also after a restart (F4)", async (path) => {
     const book = await openStarted();
     await finish(book, "ui-button");

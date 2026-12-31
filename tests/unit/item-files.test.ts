@@ -190,6 +190,15 @@ const loads = (...paths: string[]): PreviewReport => ({
   files: paths.map((path) => ({ file: at(path), stories: ["form--default"] })),
 });
 
+/** The page of the form has loaded these files, and who imports each one. */
+const imports = (graph: Record<string, string[]>): PreviewReport => ({
+  ...EMPTY_REPORT,
+  files: Object.entries(graph).map(([path, importers]) => ({
+    ...{ file: at(path), stories: ["form--default"] },
+    importers: importers.map(at),
+  })),
+});
+
 describe("a file on the list of the item", () => {
   it.each([
     ["its story", "src/ui/form.stories.tsx"],
@@ -424,7 +433,11 @@ describe("a file on no list", () => {
 
   it("does nothing for a script behind an index file that the preview loads too", async () => {
     files.report(
-      loads("src/ui/tooltip.tsx", "src/ui/index.ts", "src/lib/place.ts"),
+      imports({
+        "src/ui/index.ts": ["src/ui/form.tsx"],
+        "src/ui/tooltip.tsx": ["src/ui/index.ts"],
+        "src/lib/place.ts": ["src/ui/tooltip.tsx"],
+      }),
     );
     append("src/ui/tooltip.tsx");
     append("src/lib/place.ts");
@@ -432,48 +445,160 @@ describe("a file on no list", () => {
   });
 
   /** The form as it is when Storybook starts. The page also loads the tooltip. */
-  async function startForm(code: string): Promise<void> {
+  async function startForm(
+    code: string,
+    /** Who imports the tooltip, as the builder says. */
+    importers: string[] | null = ["src/ui/index.ts"],
+    more: Record<string, string[]> = {},
+  ): Promise<void> {
     component("form", code);
     await sleep(PAST_MS);
     await files.takeSnapshot();
     files.start();
-    files.report(loads("src/ui/tooltip.tsx", "src/ui/index.ts"));
+    files.report(
+      importers === null
+        ? loads("src/ui/tooltip.tsx", "src/ui/index.ts")
+        : imports({
+            "src/ui/form.tsx": ["src/ui/form.stories.tsx"],
+            "src/ui/index.ts": ["src/ui/form.tsx"],
+            "src/ui/tooltip.tsx": importers,
+            ...more,
+          }),
+    );
     expect(await changed()).toBeNull();
   }
   const INDEX = 'import { Button } from ".";';
   const DIRECT = 'import { Button } from "./button";';
 
-  it.each([
-    ["a glob", 'const all = import.meta.glob("./t*.tsx");'],
-    ["`require.context`", 'const all = require.context("./", true);'],
-    ["a computed path", "const load = (name) => import(`./${name}.tsx`);"],
+  const FROM_FORM = ["src/ui/index.ts", "src/ui/form.tsx"];
+  it.each<[string, string, string[] | null]>([
+    ["a glob", 'const all = import.meta.glob("./t*.tsx");', FROM_FORM],
+    [
+      "`require.context`, and nobody knows who imports it",
+      'const all = require.context("./", true);',
+      null,
+    ],
+    [
+      "a computed path",
+      "const load = (name) => import(`./${name}.tsx`);",
+      FROM_FORM,
+    ],
     [
       "an alias whose name comes from another file",
       'import { Tooltip } from "@parts/tooltip";',
+      FROM_FORM,
     ],
-    ["a path to no file", 'import "./gone";'],
     [
       "a file that Git ignores, which imports it",
       'import "../generated/parts";',
+      ["src/ui/index.ts", "src/generated/parts.ts"],
     ],
   ])(
     "counts a script behind an index file when the item uses %s (F3)",
-    async (_, use) => {
+    async (_, use, importers) => {
       write("src/generated/parts.ts", 'export * from "../ui/tooltip";\n');
       for (const start of [INDEX, DIRECT]) {
-        await startForm(`${start}\n${use}`);
+        await startForm(`${start}\n${use}`, importers);
         append("src/ui/tooltip.tsx");
         expect(await changed()).toBe("src/ui/tooltip.tsx");
       }
     },
   );
 
+  it("counts it when an alias in place of a package leads to it (B3)", async () => {
+    write("node_modules/widgets/package.json", '{ "name": "widgets" }');
+    write("node_modules/widgets/tooltip.js", "export const Tooltip = 0;\n");
+    await startForm(
+      `${INDEX}\nimport { Tooltip } from "widgets/tooltip";`,
+      FROM_FORM,
+    );
+    append("src/ui/tooltip.tsx");
+    expect(await changed()).toBe("src/ui/tooltip.tsx");
+  });
+
+  it.each([
+    ["`@vite-ignore`", "(path) => import(/* @vite-ignore */ path)"],
+    ["a path in a variable", "() => import(where)"],
+    ["a sum of texts", '(name) => import("./" + name + ".tsx")'],
+    ["an open start", "(folder) => import(`${folder}/tooltip.tsx`)"],
+  ])(
+    "counts it when the item has an import that Vite does not follow: %s",
+    async (_, load) => {
+      await startForm(`${INDEX}\nconst load = ${load};`);
+      append("src/ui/tooltip.tsx");
+      expect(await changed()).toBe("src/ui/tooltip.tsx");
+    },
+  );
+
+  it("counts it when a file that Git ignores has such an import", async () => {
+    write(
+      "src/generated/parts.ts",
+      "export const load = (path) => import(path);\n",
+    );
+    await startForm(INDEX, ["src/ui/index.ts"], {
+      "src/generated/parts.ts": ["src/ui/form.tsx"],
+    });
+    append("src/ui/tooltip.tsx");
+    expect(await changed()).toBe("src/ui/tooltip.tsx");
+  });
+
+  it.each<[string, Record<string, string[]>, string | null]>([
+    [
+      "another script behind the index file",
+      { "src/lib/place.ts": ["src/ui/tooltip.tsx"] },
+      null,
+    ],
+    [
+      "two scripts that import each other",
+      {
+        "src/lib/place.ts": ["src/ui/tooltip.tsx"],
+        "src/ui/tooltip.tsx": ["src/ui/index.ts", "src/lib/place.ts"],
+      },
+      null,
+    ],
+    [
+      "such a script and the item",
+      { "src/lib/place.ts": ["src/ui/tooltip.tsx", "src/ui/form.tsx"] },
+      "src/lib/place.ts",
+    ],
+    [
+      "a module without a file of the app",
+      { "src/lib/place.ts": ["src/ui/tooltip.tsx", "\0virtual:parts"] },
+      "src/lib/place.ts",
+    ],
+    ["nobody", { "src/lib/place.ts": [] }, "src/lib/place.ts"],
+  ])("follows who imports a script: %s (B3, B4)", async (_, more, expected) => {
+    await startForm(INDEX, ["src/ui/index.ts"], more);
+    append("src/lib/place.ts");
+    expect(await changed()).toBe(expected);
+  });
+
+  it("does nothing for it when only the page of another item imports it too", async () => {
+    await startForm(INDEX);
+    const { files: loaded, ...rest } = imports({
+      "src/ui/index.ts": ["src/ui/form.tsx"],
+      "src/ui/tooltip.tsx": ["src/ui/index.ts", "src/ui/tooltip.stories.tsx"],
+    });
+    files.report({
+      ...rest,
+      files: [
+        ...loaded,
+        {
+          ...{ file: at("src/ui/tooltip.stories.tsx"), importers: [] },
+          stories: ["tooltip--default"],
+        },
+      ],
+    });
+    append("src/ui/tooltip.tsx");
+    expect(await changed()).toBeNull();
+  });
+
   it("counts it when a file for all items has a glob (F3)", async () => {
     write(
       ".storybook/decorators.ts",
       'export const all = import.meta.glob("../src/ui/*.tsx");\n',
     );
-    await startForm(INDEX);
+    await startForm(INDEX, ["src/ui/index.ts", ".storybook/decorators.ts"]);
     append("src/ui/tooltip.tsx");
     expect(await changed()).toBe("src/ui/tooltip.tsx");
   });
@@ -485,6 +610,11 @@ describe("a file on no list", () => {
     ["a folder", 'const folder = new URL("../lib", import.meta.url);'],
     ["a type of no file", 'import type { T } from "@parts/types";'],
     ["a comment about `import.meta.glob`", "// import.meta.glob('./*')"],
+    ["a glob over other files (B4)", 'import.meta.glob("../locales/*.ts");'],
+    [
+      "an import that only a plugin finds (B4)",
+      'import Link from "next/link";',
+    ],
   ])("does nothing for it when the item has %s (F3)", async (_, use) => {
     write("package.json", '{ "dependencies": { "absent": "1.0.0" } }');
     await startForm(`${INDEX}\n${use}`);
@@ -566,6 +696,8 @@ describe("the saved list", () => {
     ["the HTML after the preview", ".storybook/preview-body.html"],
     ["another file of Storybook", ".storybook/theme/colors.ts"],
     ["a public file that takes the address of another one", "public/icon.svg"],
+    ["a public file (B7)", "public/new.svg"],
+    ["a public file in a folder of `staticDirs` (B7)", "assets/a/icon.svg"],
   ])("is another one after a new file: %s (F4)", async (_, path) => {
     const lists = await save();
     write(path, "");
@@ -575,11 +707,11 @@ describe("the saved list", () => {
   });
 
   it.each([
-    ["a public file", "public/new.svg"],
-    ["a public file with a known name in another folder", "public/a/icon.svg"],
     ["the manager of Storybook", ".storybook/manager.tsx"],
     ["the HTML of the manager", ".storybook/manager-head.html"],
     ["the record of Storybook", ".storybook/storybook.lock"],
+    ["the record of a type check (B8)", ".storybook/tsconfig.tsbuildinfo"],
+    ["a cache", ".storybook/.cache/last.json"],
     ["a story", "src/ui/new.stories.tsx"],
     ["a component", "src/ui/new.tsx"],
     ["a script", "src/lib/new.ts"],
@@ -596,7 +728,7 @@ describe("the saved list", () => {
     const before = readFileSync(at("src/tokens.css"), "utf8");
     append("src/tokens.css");
     write("src/tokens.css", before);
-    write("static/new.svg", "");
+    write("src/new.svg", "");
     append("src/ui/other.tsx");
     files.report(loads("src/generated/table.ts"));
     expect(await isCurrent(lists)).toBe(true);

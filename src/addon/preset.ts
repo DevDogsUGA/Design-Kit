@@ -17,6 +17,7 @@ import {
   PAGE_ATTRIBUTE,
   PREVIEW_FILES_PATH,
 } from "../review/frame-messages";
+import { changesNoPreview } from "../review/no-preview-files";
 import { parsePageLoads } from "../review/preview-report";
 import { stopWithReview } from "../review/stop-with-review";
 import {
@@ -32,8 +33,8 @@ import {
 } from "../storybook/review-settings";
 import { createEdits } from "./edits";
 import { createLoadedFiles, type LoadedFiles } from "./loaded";
-import { type Alias, createPreviewFiles, isOwnFile } from "./preview-files";
-import { createSheetGraph } from "./sheet-graph";
+import { type Alias, createPreviewFiles } from "./preview-files";
+import { createModuleGraph } from "./module-graph";
 import { listExtensions } from "../review/takeover";
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
@@ -111,7 +112,7 @@ interface Adapter {
 let channel: Channel | null = null;
 let extensions = listExtensions();
 let currentEdits: ReturnType<typeof createEdits> | null = null;
-const sheetGraph = createSheetGraph();
+const moduleGraph = createModuleGraph();
 
 export function experimental_serverChannel(own: Channel): Channel {
   channel = own;
@@ -127,7 +128,7 @@ export function viteFinal(config: InlineConfig): InlineConfig {
   extensions = listExtensions(config.resolve?.extensions);
   return {
     ...config,
-    plugins: [...(config.plugins ?? []), sheetGraph.plugin],
+    plugins: [...(config.plugins ?? []), moduleGraph.plugin],
     ...(process.env[REVIEW_FORCE_PACKAGES] === "1" && {
       forceOptimizeDeps: true,
     }),
@@ -280,11 +281,11 @@ async function followEdits(options: PresetOptions, signal: AbortSignal) {
   const { projectRoot, alias } = await adapter.getResolveConfig();
   const root = projectRoot ?? process.cwd();
   const aliases = Array.isArray(alias) ? alias.filter(isAlias) : [];
-  const files = createPreviewFiles(root, () => aliases, sheetGraph.filesIn);
-  const loaded = createLoadedFiles(root, files);
+  const files = createPreviewFiles(root, () => aliases, moduleGraph.filesIn);
+  const loaded = createLoadedFiles(root, files, moduleGraph.importersOf);
   const edits = createEdits(files, (edit) => channel?.emit(EDIT_EVENT, edit));
   adapter.onFileChange(({ kind, path }) => {
-    if (signal.aborted || isOwnFile(path)) return;
+    if (signal.aborted || changesNoPreview(root, path)) return;
     loaded.watch({ kind, file: path, at: Date.now() });
     edits.report(path);
   });

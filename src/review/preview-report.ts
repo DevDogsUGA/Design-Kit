@@ -20,6 +20,11 @@ export interface PreviewReport {
      * they can use it too.
      */
     nearStories?: string[];
+    /**
+     * The files that import this script, as Vite knows them. Missing when another
+     * builder runs, or for a style sheet.
+     */
+    importers?: string[];
   }[];
   /**
    * The files that a page asked for in the last seconds and that no page has
@@ -51,11 +56,15 @@ export function parseReport(value: unknown): PreviewReport | null {
       entry.stories === null ? null : readList(entry.stories, readText);
     if (stories === null && entry.stories !== null) return null;
     const nearStories = readList(entry.nearStories ?? [], readText);
-    if (nearStories === null) return null;
+    const importers = readList(entry.importers ?? [], readText);
+    if (nearStories === null || importers === null) return null;
     // The addon writes a path with forward slashes, also on Windows.
     return {
       ...{ file: resolve(entry.file), stories },
       ...(nearStories.length > 0 && { nearStories }),
+      ...(entry.importers !== undefined && {
+        importers: importers.map((file) => resolve(file)),
+      }),
     };
   });
   const asked = readList(value.asked ?? [], (entry) =>
