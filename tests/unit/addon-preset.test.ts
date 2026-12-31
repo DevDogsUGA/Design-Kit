@@ -417,7 +417,9 @@ export function changeDetectionAdapter() {
       const json = { "content-type": "application/json" };
       expect((await call(PREVIEW_FILES_PATH, {}, list)).status).toBe(415);
       expect((await call(PREVIEW_FILES_PATH, json, "[]")).status).toBe(400);
-      expect((await call(PREVIEW_FILES_PATH, json, list)).status).toBe(200);
+      // The page does not read the answer, so it has no body.
+      const taken = await call(PREVIEW_FILES_PATH, json, list);
+      expect([taken.status, taken.body]).toEqual([204, ""]);
       expect((await call("/other.ts")).nextCalled).toBe(true);
       const answer = await call(PREVIEW_FILES_PATH);
       const found = parseReport(JSON.parse(answer.body));

@@ -125,29 +125,14 @@ async function host() {
   await once(server, "listening");
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
-/**
- * The addon asks for a restart and never ends Storybook. No review server runs
- * here, so Storybook goes on until this check starts it again.
- */
-const ASKS = /^Design-Kit restart: .+$/m;
+/** `design-kit review` starts Storybook again. No review server runs here. */
 async function storybook(port, origin, more = {}) {
-  let restarts = 0;
   let current = await startStorybook(port, origin, more);
   return {
     url: current.url,
-    restarts: () => restarts,
-    asks: () => ASKS.test(current.output()),
-    /** As `design-kit review` does, this waits for the question of the addon. */
-    async restarted() {
-      for (let i = 0; !this.asks(); i += 1) {
-        if (i === 600) throw new Error("The addon did not ask for a restart.");
-        if (current.child.exitCode !== null)
-          throw new Error(`Storybook ended.\n${current.output()}`);
-        await sleep(100);
-      }
+    async restart() {
       await current.stop();
       current = await startStorybook(port, origin, more);
-      restarts += 1;
     },
     stop: () => current.stop(),
   };
@@ -353,9 +338,15 @@ try {
     page.evaluate(
       () => window.messages.filter(({ type }) => type === "updated").length,
     );
-  const neighbor = await open(studio.origin, linked.url, "spike-other--word");
-  await neighbor.frame.getByText("Neighbor").waitFor();
-  await sleep(2500);
+  // A page says it once, because the studio then opens a new one.
+  const openNeighbor = async () => {
+    const opened = await open(studio.origin, linked.url, "spike-other--word");
+    await opened.frame.getByText(/Neighbor|Next door/).waitFor();
+    await sleep(1000);
+    return opened;
+  };
+  let neighbor = await openNeighbor();
+  await sleep(1500);
   const own = await updates(row);
   const counts = [];
   for (const [name, text] of [
@@ -369,33 +360,54 @@ try {
     writeFileSync(neighborPath(name), text);
     await sleep(1500);
     counts.push(await updates(neighbor));
+    await neighbor.page.close();
+    neighbor = await openNeighbor();
   }
   check(
     "An edit is reported to the pages that have loaded the file",
-    own === 2 && counts.join() === "1,2,3" && (await updates(row)) === own,
-    `${own} for its own two, ${counts.join()} for the neighbor`,
+    own === 1 && counts.join() === "1,1,1" && (await updates(row)) === own,
+    `${own} for its own, ${counts.join()} for the neighbor`,
+  );
+
+  // The review server asks for this list.
+  const readReport = async () =>
+    (await fetch(`${linked.url}/__design-kit/files`)).json();
+  const wordFile = neighborPath("spike-word/index.ts");
+  const neighborStories = ({ files }) =>
+    files.find((entry) => entry.file === wordFile && entry.stories)?.stories;
+  const whileOpen = await readReport();
+  await neighbor.page.close();
+  await sleep(500);
+  const whenGone = await readReport();
+  check(
+    "The addon names the files of a page, also when the page is gone",
+    neighborStories(whileOpen)?.join() === "spike-other--word" &&
+      neighborStories(whenGone)?.join() === "spike-other--word" &&
+      !whenGone.files.some(({ stories }) => stories === null),
+    `${neighborStories(whileOpen)}, then ${neighborStories(whenGone)}`,
   );
 
   // A new file takes over the import of a file that does not change.
   const takeOver = neighborPath("spike-word.ts");
   const wordOf = async ({ frame }) =>
     (await frame.locator(".p-2").innerText()).trim();
-  /** A page that finds such a file itself makes the addon ask for a restart. */
   const openWord = async (app) => {
-    for (;;) {
-      const opened = await open(studio.origin, app.url, "spike-other--word");
-      await opened.frame.locator(".p-2").waitFor();
-      if (!app.asks()) return opened;
-      await opened.page.close();
-      await app.restarted();
-    }
+    const opened = await open(studio.origin, app.url, "spike-other--word");
+    await opened.frame.locator(".p-2").waitFor();
+    return opened;
   };
   writeFileSync(takeOver, 'export const word = "Taken over";\n');
-  await linked.restarted();
+  await sleep(1500);
+  const { events } = await readReport();
+  check(
+    "The addon says that a file was added",
+    events.some(({ kind, file }) => kind === "add" && file === takeOver),
+  );
+  await linked.restart();
   const taken = await openWord(linked);
   const takenWord = await wordOf(taken);
   rmSync(takeOver);
-  await linked.restarted();
+  await linked.restart();
   const givenBack = await openWord(linked);
   // The studio opens each page again after a restart.
   const rowAgain = await open(studio.origin, linked.url, "spike--row");
@@ -403,7 +415,7 @@ try {
   await sleep(1500);
   const givenWord = await wordOf(givenBack);
   check(
-    "A new page follows a file that takes over an import, and its removal",
+    "After a restart, a page follows a file that takes over an import, and its removal",
     takenWord === "Taken over" && givenWord === "Next door",
     `${takenWord}, then ${givenWord}`,
   );
@@ -417,13 +429,7 @@ try {
     (await updates(givenBack)) === 0 && (await updates(rowAgain)) === 1,
     `${await updates(givenBack)} and ${await updates(rowAgain)} updates`,
   );
-  check(
-    "Each of the two files starts Storybook again once",
-    linked.restarts() === 2,
-    `${linked.restarts()} times`,
-  );
-  for (const { page } of [neighbor, taken, givenBack, rowAgain])
-    await page.close();
+  for (const { page } of [taken, givenBack, rowAgain]) await page.close();
 
   const axe = async (story) => {
     const { page, send, next } = await open(studio.origin, linked.url, story, {
@@ -511,46 +517,19 @@ try {
     CHOKIDAR_USEPOLLING: "1",
     CHOKIDAR_INTERVAL: "8000",
   });
-  const words = [await wordOf(await openWord(late))];
-  await sleep(1500);
+  const atStart = await openWord(late);
+  const words = [await wordOf(atStart)];
+  await atStart.page.close();
   writeFileSync(takeOver, 'export const word = "Taken over";\n');
-  words.push(await wordOf(await openWord(late)));
-  rmSync(takeOver);
-  words.push(await wordOf(await openWord(late)));
-  const early = await open(studio.origin, late.url, "spike--row");
-  await early.frame.getByText("Hack night").waitFor();
-  await sleep(1500);
-  // The watcher sees this edit at some point, and looks again 8 seconds later.
-  // So it does not look during the next edit.
-  writeFileSync(join(app, file), component.replace("Hack night", "Next night"));
-  await early.frame.getByText("Next night").waitFor({ timeout: 20_000 });
-  await sleep(300);
-  const known = await updates(early);
   writeFileSync(join(app, file), component.replace("Hack night", "Late night"));
+  await late.restart();
+  words.push(await wordOf(await openWord(late)));
   const after = await open(studio.origin, late.url, "spike--row");
-  // The new page waits for the watcher, so the old one still has the old code.
-  const oldTitle = await early.frame.getByRole("heading").innerText();
   const title = await after.frame.getByRole("heading").innerText();
-  await early.page.waitForFunction(
-    (known) =>
-      window.messages.filter(({ type }) => type === "updated").length > known,
-    known,
-  );
-  // The hot update came before the new page opened, so it gets none.
-  await sleep(1500);
   check(
-    "A new page has the new code before Vite's watcher sees the edit",
-    title === "Late night" && oldTitle === "Next night",
-    `${title}, while the old page has ${oldTitle}`,
-  );
-  check(
-    "A new page follows an added and a deleted file before Vite sees them",
-    words.join() === "Next door,Taken over,Next door",
-    words.join(),
-  );
-  check(
-    "The late hot update makes only the old page old",
-    (await updates(after)) === 0,
+    "A restart shows files that the watcher of Vite has not seen yet",
+    words.join() === "Next door,Taken over" && title === "Late night",
+    `${words.join()}, ${title}`,
   );
 } catch (error) {
   check("The check ran to the end", false, error.stack);

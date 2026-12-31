@@ -253,7 +253,9 @@ async function answerFiles(
   const loads = parsePageLoads(parseJson(text));
   if (!loads) return { status: 400, body: { error: "This is no list." } };
   loaded.name(loads);
-  return { status: 200, body: {} };
+  // The page never reads the answer. A browser keeps such a request open while
+  // the answer has a body.
+  return { status: 204, body: null };
 }
 
 function parseJson(text: string): unknown {
@@ -371,5 +373,5 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function sendJson(response: Response, status: number, body: unknown) {
   response.statusCode = status;
   response.setHeader("Content-Type", "application/json; charset=utf-8");
-  response.end(JSON.stringify(body));
+  response.end(body === null ? "" : JSON.stringify(body));
 }
