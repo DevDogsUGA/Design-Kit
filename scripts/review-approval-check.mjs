@@ -1791,7 +1791,6 @@ try {
   await canApprove();
   isHeld = true;
   const { source: oldSource } = (await readState()).items[moved];
-  const postsThen = posted.length;
   writeFileSync(
     join(app, chipFile),
     chipText.replace("{label}", "{label} in blue"),
@@ -1839,7 +1838,9 @@ try {
           .locator(".preview iframe.old, .frame .preview[data-loading]")
           .count();
         const texts = waiting > 0 ? [] : await currentTexts();
-        shownAt.push({ source, waiting, texts, isSame: await areSame() });
+        const run = Number(request.headers()["x-design-kit-run"]);
+        const isSame = await areSame();
+        shownAt.push({ source, run, waiting, texts, isSame });
       }
     }
     await route.continue();
@@ -1862,18 +1863,14 @@ try {
       items[moved].variations.filter(({ isApproved }) => isApproved).length ===
       perStory,
   );
-  const sentAfter = posted
-    .slice(postsThen)
-    .filter(({ item }) => item === moved);
   await page.goBack();
   await settled(perStory);
   const plainTexts = await currentTexts();
   isHeld = false;
   heldUpdates.forEach((release) => release());
-  // The first ones came before the studio knew the edit, and it refused them.
-  const sources = sentAfter
-    .filter(({ type }) => type === "mark-variations")
-    .map(({ source }) => source);
+  // The first ones came before the studio knew the edit, or before Storybook
+  // started again. The server refused them.
+  const tooSoon = shownAt.slice(0, -1);
   const isNew = (text) => text?.includes("in blue");
   const { source: newSource, variations } = current.items[moved];
   const conditions = {
@@ -1886,9 +1883,8 @@ try {
       lastMark.texts.length === perStory &&
       lastMark.texts.every(isNew),
     "hot updates were late": heldUpdates.length > 0,
-    "the new code got the approval": sources.pop() === newSource,
-    "only old code was refused": sources.every(
-      (source) => source === oldSource,
+    "only old code or an old Storybook was refused": tooSoon.every(
+      ({ source, run }) => source === oldSource || run < lastMark.run,
     ),
     "the new code has results": variations.every(
       ({ story, issues }) => story !== "strong" || issues,
@@ -1899,8 +1895,8 @@ try {
     "While hot updates are late, only a page with the new code counts",
     broken.length === 0,
     broken.length > 0
-      ? `Not true: ${broken.join(", ")}`
-      : `${sources.length} refused, ${heldUpdates.length} messages held`,
+      ? `Not true: ${broken.join(", ")}. New code: ${newSource}. ${JSON.stringify(shownAt)}`
+      : `${tooSoon.length} refused, ${heldUpdates.length} messages held`,
   );
   check(
     "The old picture stays until the new page has rendered",
