@@ -565,7 +565,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         if (!(await ask())) return false;
         const item = last?.facts.items.find((other) => other.id === id);
         if (!item || Date.now() - at >= reportMs) return true;
-        if (files.hasReport(item) && !files.isLoading()) return true;
+        if (files.hasReport(item) && !files.isLoading(at)) return true;
         await sleep(REPORT_POLL_MS);
       }
     }

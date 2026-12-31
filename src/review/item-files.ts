@@ -85,8 +85,11 @@ export interface ItemFiles {
   report: (report: PreviewReport) => void;
   /** True when a page with the item has said what it loaded. */
   hasReport: (item: Pick<ListedItem, "stories">) => boolean;
-  /** True while a page loads a file and has not said so. That takes a moment. */
-  isLoading: () => boolean;
+  /**
+   * True while a page that asked for a file before this time has not named it.
+   * That takes a moment. In a run of checks, other pages ask all the time.
+   */
+  isLoading: (before: number) => boolean;
   /** Looks at the files outside `node_modules`. It needs a snapshot. */
   read: (
     items: readonly ListedItem[],
@@ -842,8 +845,10 @@ export function createItemFiles({
         named?.some((story) => pages.has(componentOf(story))),
       );
     },
-    isLoading: () =>
-      report.asked?.some(({ at }) => Date.now() - at < LOADING_MS) === true,
+    isLoading: (before) =>
+      report.asked?.some(
+        ({ at }) => at <= before && Date.now() - at < LOADING_MS,
+      ) === true,
     read,
     look,
   };

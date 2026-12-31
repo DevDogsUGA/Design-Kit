@@ -63,6 +63,8 @@ let books: ReviewBook[];
 let itemFiles: ItemFiles;
 /** What the addon says. */
 let report: PreviewReport;
+/** False while Storybook ends or starts. */
+let isAnswering: boolean;
 /** Runs once, before the approval moves a file. */
 let beforeMove: () => unknown;
 /** Runs once, while ESLint checks the moved files. */
@@ -179,8 +181,8 @@ function open({ isFollowing = true } = {}): ReviewBook {
           },
         },
         refresh: () => {
-          followed.report(report);
-          return Promise.resolve(true);
+          if (isAnswering) followed.report(report);
+          return Promise.resolve(isAnswering);
         },
         reportMs: 300,
       },
@@ -253,6 +255,7 @@ beforeEach(async () => {
   app = join(root, "apps/web");
   stories = [];
   books = [];
+  isAnswering = true;
   beforeMove = duringChecks = afterRead = afterWalk = () => {};
   write("../../.gitignore", "node_modules\ndist\ngenerated\n.design-kit\n");
   write("../../package.json", { workspaces: ["apps/*", "packages/*"] });
@@ -702,6 +705,43 @@ describe("while a walk of the packages takes long (S2)", () => {
     expect((await has(book, "ui-button")).marks).toBe(false);
   });
 
+  it.each([
+    ["a mark", true],
+    ["a check", true],
+    ["an approval", true],
+    ["a mark, when Storybook is still the same", false],
+  ])(
+    "says that the preview is old when Storybook ends during %s",
+    async (name, isRestart) => {
+      const book = await openStarted();
+      await finish(book, "draft-chip");
+      const mark = await markOf(book, "ui-button");
+      const results = mark.variations.map((variation) => ({
+        ...{ variation, issues: [] },
+      }));
+      const action: Asked<StudioAction> =
+        name === "an approval"
+          ? { type: "approve", item: "draft-chip" }
+          : name === "a check"
+            ? { type: "report-checks", item: "ui-button", results }
+            : mark;
+      let isSame = true;
+      const walking = slowWalk(200);
+      const clicked = ask(book, action, () => isSame);
+      await walking;
+      isAnswering = false;
+      isSame = !isRestart;
+      // The page of the item has said nothing yet, so the click asks again.
+      const refused = await clicked;
+      expect(refused).toMatchObject({ ok: false });
+      expect("isFromOldPreview" in refused).toBe(isRestart);
+      expect(!refused.ok && refused.error).toMatch(
+        isRestart ? /^Storybook started again/ : /^Storybook did not say/,
+      );
+      expect(await has(book, "ui-button")).toEqual(NONE);
+    },
+  );
+
   it("does not use a walk from before the click", async () => {
     const book = await openStarted();
     const mark = await markOf(book, "ui-button");
@@ -791,6 +831,16 @@ describe("a file of another item that a page has asked for (S3)", () => {
     await sleep(100);
     names(item);
     expect((await clicked).ok).toBe(item === "ui-tooltip");
+  });
+
+  it("does not hold up a click when a page asks after it", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    report.asked = [{ file: at(TOOLTIP), at: Date.now() + 60_000 }];
+    const start = performance.now();
+    expect(await ask(book, mark)).toMatchObject({ ok: true });
+    // The pages have 300 ms to answer in these tests.
+    expect(performance.now() - start).toBeLessThan(250);
   });
 
   it("belongs to a mark whose page names it after the click", async () => {
