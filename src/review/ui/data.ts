@@ -161,28 +161,41 @@ export function useProject(state: ReviewState | null): {
  * Whether Storybook runs, and how often it started again. Null until the first
  * answer. `run` has the number shown by the studio.
  */
-export function useStorybook(): {
+export function useStorybook(item: RefObject<string | null>): {
   storybook: StorybookState | null;
   run: RefObject<number | null>;
 } {
   const [storybook, setStorybook] = useState<StorybookState | null>(null);
   const run = useRef<number | null>(null);
+  const [studio] = useState(() => crypto.randomUUID());
   useLayoutEffect(() => {
     run.current = storybook?.run ?? null;
   }, [storybook]);
-  const load = useCallback(async (signal: AbortSignal) => {
-    try {
-      const next = await getJson(`${PRIVATE_FOLDER}/storybook`, signal);
-      if (!isStorybook(next)) return;
-      setStorybook((before) =>
-        before?.run === next.run && before.isStarting === next.isStarting
-          ? before
-          : next,
-      );
-    } catch {
-      // The other requests of the page show why the server does not answer.
-    }
-  }, []);
+  const load = useCallback(
+    async (signal: AbortSignal) => {
+      try {
+        const query = new URLSearchParams({ studio });
+        if (item.current && document.visibilityState === "visible")
+          query.set("item", item.current);
+        const next = await getJson(
+          `${PRIVATE_FOLDER}/storybook?${query}`,
+          signal,
+        );
+        if (!isStorybook(next)) return;
+        setStorybook((before) =>
+          before?.run === next.run &&
+          before.isStarting === next.isStarting &&
+          before.waitingFor?.item === next.waitingFor?.item &&
+          before.waitingFor?.file === next.waitingFor?.file
+            ? before
+            : next,
+        );
+      } catch {
+        // The other requests of the page show why the server does not answer.
+      }
+    },
+    [item, studio],
+  );
   usePolling(load, STORYBOOK_MS);
   return { storybook, run };
 }
@@ -190,7 +203,11 @@ export function useStorybook(): {
 const isStorybook = (value: unknown): value is StorybookState =>
   isRecord(value) &&
   typeof value.run === "number" &&
-  typeof value.isStarting === "boolean";
+  typeof value.isStarting === "boolean" &&
+  (value.waitingFor === undefined ||
+    (isRecord(value.waitingFor) &&
+      typeof value.waitingFor.item === "string" &&
+      typeof value.waitingFor.file === "string"));
 
 export interface Failure {
   error: string;
@@ -208,6 +225,7 @@ export type Outcome =
       hasOtherPlan?: boolean;
       /** As in `OldPreviewResult`. */
       isFromOldPreview?: boolean;
+      isStale?: boolean;
     } & Failure);
 
 export type Act = (
@@ -266,6 +284,7 @@ async function post(
         }),
       ...(isRecord(body) &&
         body.isFromOldPreview === true && { isFromOldPreview: true }),
+      ...(isRecord(body) && body.isStale === true && { isStale: true }),
       ...(state && { state }),
     },
     state,

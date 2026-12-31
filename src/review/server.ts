@@ -16,8 +16,9 @@ import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
 import { type OldPreviewResult, PRIVATE_FOLDER } from "./contract";
 import { PREVIEW_FILES_PATH } from "./frame-messages";
 import { HttpError } from "./http-error";
-import { createItemFiles } from "./item-files";
+import { type ChangedFile, createItemFiles } from "./item-files";
 import { parseReport } from "./preview-report";
+import { createPreviewRestarts } from "./preview-restarts";
 import { RUN_HEADER, type StudioProject } from "./project";
 import { parseSettingsRequest, readPreviews, readSettings } from "./settings";
 import type { SiteState } from "./site";
@@ -60,6 +61,7 @@ export interface ReviewServerOptions {
    * when Storybook started. `beforeStart` then has to run before each start.
    */
   followPreviews?: boolean;
+  onRestart?: (change: ChangedFile) => void;
 }
 
 export interface ReviewServer {
@@ -108,6 +110,7 @@ export async function startReviewServer(
     ...(files && {
       previews: {
         files,
+        requestRestart: (item) => restarts?.request(item),
         async refresh() {
           const report = parseReport(await storybook.peek(PREVIEW_FILES_PATH));
           if (report) files.report(report);
@@ -118,6 +121,17 @@ export async function startReviewServer(
     ...(options.files && { files: options.files }),
     ...(options.runCommand && { runCommand: options.runCommand }),
   });
+
+  const restarts =
+    files &&
+    options.onRestart &&
+    createPreviewRestarts({
+      inspect: book.inspectPreviews,
+      restart(change) {
+        storybook.restarting();
+        options.onRestart?.(change);
+      },
+    });
 
   let site: SiteProcess | null = null;
   async function readSite(): Promise<SiteState> {
@@ -300,7 +314,18 @@ export async function startReviewServer(
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/storybook`) {
-      sendJson(response, 200, storybook.state());
+      const state = storybook.state();
+      const { searchParams } = url;
+      const item = searchParams.get("item");
+      const client = searchParams.get("studio");
+      if (client && client.length <= 64)
+        restarts?.watch(client, item && item.length <= 512 ? item : null);
+      const file = item && restarts?.waitingFor(item);
+      sendJson(
+        response,
+        200,
+        state && file ? { ...state, waitingFor: { item, file } } : state,
+      );
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/review`) {
@@ -387,13 +412,20 @@ export async function startReviewServer(
     url: `${origin}/open/${token}`,
     agentToken,
     book,
-    setStorybook: storybook.started,
-    restartStorybook: storybook.restarting,
+    setStorybook(next) {
+      storybook.started(next);
+      restarts?.started();
+    },
+    restartStorybook() {
+      restarts?.starting();
+      storybook.restarting();
+    },
     async beforeStart() {
       await files?.takeSnapshot();
       files?.start();
     },
     close: async () => {
+      restarts?.starting();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();

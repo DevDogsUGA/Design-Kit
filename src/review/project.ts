@@ -16,6 +16,8 @@ export interface StorybookState {
   run: number;
   /** True until the Storybook of this run answers. */
   isStarting: boolean;
+  /** The last file to change for the item the studio asked about. */
+  waitingFor?: { item: string; file: string };
 }
 
 /** The page sends the run of its previews with each action. */

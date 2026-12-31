@@ -54,6 +54,10 @@ export function useChecks(
   useLayoutEffect(() => {
     if (state) queue.update(state);
   }, [queue, state]);
+  const { run, isStarting } = storybook;
+  useLayoutEffect(() => {
+    if (!isStarting) queue.updateRun(run);
+  }, [queue, run, isStarting]);
   useEffect(() => queue.stop, [queue]);
   const [actions] = useState(() => ({
     report(found: Report & { result: StoryResult }) {

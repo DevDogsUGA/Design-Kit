@@ -2,13 +2,15 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { setTimeout as wait } from "node:timers/promises";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
 import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
@@ -684,4 +686,88 @@ describe("the review server", () => {
       await following.close();
     }
   });
+  it("restarts only for an item that needs a result", async () => {
+    const address = storybook.address();
+    if (!address || typeof address === "string")
+      throw new Error("Storybook did not listen.");
+    const restarts = vi.fn();
+    const following = await startReviewServer({
+      ...options(0),
+      followPreviews: true,
+      onRestart: restarts,
+    });
+    const entered = await fetch(following.url, { redirect: "manual" });
+    const cookie = entered.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const item = "ui-button";
+    const story = join(app, "src/ui/button.stories.tsx");
+    const before = readFileSync(story, "utf8");
+    const src = join(app, "src");
+    const replace = (file: string, text: string) => {
+      const temp = join(src, ".new-file");
+      writeFileSync(temp, text);
+      renameSync(temp, file);
+    };
+    const poll = async (shown = "") => {
+      const query = new URLSearchParams({ studio: "one", item: shown });
+      const response = await fetch(
+        `${following.origin}/_design-kit/storybook?${query}`,
+        {
+          headers: { cookie },
+        },
+      );
+      return response.json();
+    };
+    try {
+      await following.beforeStart();
+      following.setStorybook(`http://127.0.0.1:${address.port}`);
+      async function send(type: "mark-variations" | "report-checks") {
+        const { items } = await following.book.readState();
+        const variation = "default/phone/dark";
+        const answer = await fetch(`${following.origin}/_design-kit/review`, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: following.origin,
+            "content-type": "application/json",
+            "x-design-kit-run": "0",
+          },
+          body: JSON.stringify({
+            ...{ item, type, source: items[item]?.source },
+            ...(type === "mark-variations"
+              ? { isApproved: true, variations: [variation] }
+              : { results: [{ variation, issues: [] }] }),
+          }),
+        });
+        return answer.json();
+      }
+      await poll(item);
+      for (const version of [1, 2]) {
+        replace(join(src, "card.tsx"), `export const Card = ${version};`);
+        replace(join(src, "card.css"), `.card { order: ${version}; }`);
+        replace(join(src, "utils.ts"), `export const util = ${version};`);
+        expect(await send("mark-variations")).toMatchObject({ ok: true });
+        await wait(1000);
+        expect(restarts).not.toHaveBeenCalled();
+        await poll(item);
+      }
+      await poll();
+      replace(story, before + "// edited off screen");
+      expect(await send("report-checks")).toMatchObject({
+        ok: false,
+        isStale: true,
+      });
+      await wait(1100);
+      expect(restarts).not.toHaveBeenCalled();
+      await poll(item);
+      await vi.waitFor(() => expect(restarts).toHaveBeenCalledOnce(), {
+        timeout: 2000,
+      });
+      expect(await poll(item)).toMatchObject({ run: 1, isStarting: true });
+    } finally {
+      await following.close();
+      writeFileSync(story, before);
+      for (const path of ["card.tsx", "card.css", "utils.ts"])
+        rmSync(join(src, path), { force: true });
+    }
+  }, 10_000);
 });

@@ -399,7 +399,7 @@ async function followEdits(
   });
   adapter.onFileChange(({ kind, path }) => {
     if (isOwnFile(path)) return;
-    loaded.watch({ kind, file: path });
+    loaded.watch({ kind, file: path, at: Date.now() });
     edits.report(kind, path);
   });
   if (signal.aborted) edits.stop();

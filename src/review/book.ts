@@ -55,6 +55,7 @@ import type { ChangedFile, ItemFiles, ItemLists, Look } from "./item-files";
 import { listItems, type ReviewItem } from "./items";
 import { createMergedReader } from "./merged";
 import { listPlayTests, saveAnswers } from "./play-answers";
+import type { PreviewRequest, PreviewStatus } from "./preview-restarts";
 import { mergeDevices } from "./project";
 import { readReviewer as readGitReviewer } from "./reviewer";
 import {
@@ -120,6 +121,11 @@ export type { Actor } from "./actions";
 export interface ReviewBook {
   /** An agent does not see the drafts and unsent comments of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
+  /** Checks items for a restart while no approval is moving files. */
+  inspectPreviews: (
+    items: readonly PreviewRequest[],
+    inspect: (previews: readonly PreviewStatus[]) => void,
+  ) => Promise<void>;
   /** Resolves when the action is saved. An approval can take minutes. */
   act: (
     action: BookAction,
@@ -202,6 +208,7 @@ export interface FollowedPreviews {
   files: ItemFiles;
   /** Asks what the previews have loaded. False when nobody answers. */
   refresh: () => Promise<boolean>;
+  requestRestart?: (item: string) => void;
   /** Shorter in tests. */
   reportMs?: number;
 }
@@ -854,7 +861,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         : null;
     if (needsPreview && look) {
       const refused = refuseStale(current, look.change);
-      if (refused) return refused;
+      if (refused) {
+        if (action.type === "mark-variations")
+          previews?.requestRestart?.(action.item);
+        return refused;
+      }
     }
     let error: string | null = null;
     const stored = await update(current, (saved, approvingElsewhere) => {
@@ -930,6 +941,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const { item, current, planned, lock } = begun;
     /** The files behind the preview, right before the first of them moves. */
     let { look } = begun;
+    let stale: ChangedFile | null = null;
     /** The file that changed since that look, and not by this approval. */
     const findOther = async (changes: readonly FileChange[]) => {
       if (!look) return null;
@@ -954,7 +966,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           const { isAnswered, at } = await asking;
           if (!isAnswered) return NO_REPORT;
           look = await lookAt(current, id, at);
-          return look?.change ? staleText(look.change) : null;
+          stale = look?.change ?? null;
+          return stale ? staleText(stale) : null;
         },
         confirm: async (approval, changes) => {
           const paths = designs.flatMap(({ file }) =>
@@ -970,9 +983,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           const edited = changedFiles(bytes, hashBytes(appDir, paths));
           if (edited.length > 0)
             return `${edited.join(", ")} changed during the approval. Compare the designs again.`;
-          const late = other ?? (look ? await look.again(changes) : null);
-          return late
-            ? `${late.file} changed during the approval, so the marks can be about old code. Nothing was approved. Look at the new preview, then approve again.`
+          stale = other ?? (look ? await look.again(changes) : null);
+          return stale
+            ? `${stale.file} changed during the approval, so the marks can be about old code. Nothing was approved. Look at the new preview, then approve again.`
             : problem;
         },
         onStep: (step) => {
@@ -1022,6 +1035,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           : fail(next, outcome.error, outcome.details);
       } finally {
         await lock.release();
+        if (stale) previews?.requestRestart?.(id);
       }
     });
   }
@@ -1192,7 +1206,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (!asked.isAnswered) return refused(current, NO_REPORT);
       const look = await lookAt(current, id, asked.at);
       const stale = refuseStale(current, look?.change ?? null);
-      if (stale) return { result: stale };
+      if (stale) {
+        previews?.requestRestart?.(id);
+        return { result: stale };
+      }
       if (found.missing.length > 0)
         return refused(current, notReadyText(item, found.missing));
       // The folders can change without a change of the item.
@@ -1362,6 +1379,28 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   return {
     readState: async (actor = { role: "reviewer" }) =>
       viewOf(await track(readCurrent), actor),
+    inspectPreviews: (ids, inspect) =>
+      track(() =>
+        enqueue(async () => {
+          if (!previews || approving || !(await previews.refresh())) return;
+          const { snapshot, isVerified, state } = await refresh();
+          if (!isVerified || state.approving || !snapshot.followed) return;
+          const { lists } = snapshot.followed;
+          const items = new Map(
+            snapshot.facts.items.map((item) => [item.id, item]),
+          );
+          inspect(
+            ids.map(({ item: id, isAsked }) => {
+              const item = items.get(id);
+              return {
+                item: id,
+                change: lists.changed(id, isAsked),
+                hasReport: item !== undefined && previews.files.hasReport(item),
+              };
+            }),
+          );
+        }),
+      ),
     act,
     waitForEvents,
     readLastEvent: async () => (await store.read()).saved.lastEvent,

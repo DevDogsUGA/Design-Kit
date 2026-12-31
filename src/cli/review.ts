@@ -7,6 +7,7 @@ import { packageRoot } from "../core/package-root";
 import { readAppName } from "../core/paths";
 import { STATE_FOLDER } from "../core/recovery";
 import { EDITS_PATH, PAGE_ATTRIBUTE } from "../review/frame-messages";
+import type { ChangedFile } from "../review/item-files";
 import {
   MCP_PATH,
   type ReviewServer,
@@ -91,6 +92,7 @@ export async function runReview(
     );
 
   const { config } = project;
+  let requestRestart: (change: ChangedFile) => void;
   const serve = (port: number) =>
     startReviewServer({
       port,
@@ -98,6 +100,7 @@ export async function runReview(
       appDir: options.cwd,
       config,
       followPreviews: true,
+      onRestart: (change) => requestRestart(change),
       project: {
         name: readAppName(options.cwd),
       },
@@ -226,7 +229,9 @@ export async function runReview(
     if (options.open && isInteractive(options)) openBrowser(server.url);
 
     type End =
-      { kind: "asked" | "exited"; output: string } | { kind: "stopped" };
+      | { kind: "asked" | "exited"; output: string }
+      | { kind: "stale"; change: ChangedFile }
+      | { kind: "stopped" };
     const stopped = new Promise<End>((resolve) => {
       const tell = () => resolve({ kind: "stopped" });
       if (stopping.signal.aborted) tell();
@@ -235,6 +240,9 @@ export async function runReview(
     for (;;) {
       const old: RunningStorybook = storybook;
       const end = await Promise.race<End>([
+        new Promise<End>((resolve) => {
+          requestRestart = (change) => resolve({ kind: "stale", change });
+        }),
         old.asked.then((output) => ({ kind: "asked", output })),
         old.exited.then((output) => ({ kind: "exited", output })),
         stopped,
@@ -252,7 +260,14 @@ export async function runReview(
           ),
         );
       }
-      const forcePackages = await restart(end.output, old.stop);
+      let forcePackages = false;
+      if (end.kind === "stale") {
+        console.error(
+          `Storybook starts again, because ${end.change.file} changed.`,
+        );
+        await old.stop();
+      } else if (end.kind === "asked")
+        forcePackages = await restart(end.output, old.stop);
       storybook = null;
       if (stopping.signal.aborted) return result;
       storybook = await start(Number(new URL(old.origin).port), forcePackages);

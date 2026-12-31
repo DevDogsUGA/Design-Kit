@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import {
+  BUILT,
   choose,
   formatAddress,
   formatSiteAddress,
@@ -109,7 +110,8 @@ interface Toast {
 }
 
 export function App() {
-  const { storybook, run } = useStorybook();
+  const needsResult = useRef<string | null>(null);
+  const { storybook, run } = useStorybook(needsResult);
   const review = useReview(run);
   const { project, error: projectError } = useProject(review.state);
   // A stopped server gives both the same error.
@@ -129,6 +131,12 @@ export function App() {
       ? behindSite(shown, project, pages)
       : readAddress({ pathname, search }, project);
   }, [address, project, shown, pages]);
+  useLayoutEffect(() => {
+    needsResult.current =
+      !shown && view?.item?.isBuilt && view.designs.includes(BUILT)
+        ? view.item.id
+        : null;
+  }, [shown, view]);
   /** What the header's links lead back to. */
   const [last, setLast] = useState<{ item: string | null; site: string }>({
     ...{ item: null, site: "" },
@@ -734,6 +742,16 @@ function Workspace({
             />
           )}
           <div className="workspace">
+            {item &&
+              !site &&
+              !storybook.isStarting &&
+              storybook.waitingFor?.item === item.id && (
+                <p className="notice" role="status">
+                  {storybook.waitingFor.file} changed. Storybook starts again
+                  when the edits pause. Checks and marks count after the new
+                  preview opens.
+                </p>
+              )}
             {site && siteActions && (
               <SitePreview
                 {...{ site, tool, compare }}

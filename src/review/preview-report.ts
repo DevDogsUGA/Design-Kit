@@ -22,7 +22,7 @@ export interface PreviewReport {
     nearStories?: string[];
   }[];
   /** What the watcher of the builder saw since Storybook started. */
-  events: { kind: (typeof EVENTS)[number]; file: string }[];
+  events: { kind: (typeof EVENTS)[number]; file: string; at?: number }[];
   /** `resolve.extensions` of the builder. */
   extensions: string[];
 }
@@ -55,7 +55,13 @@ export function parseReport(value: unknown): PreviewReport | null {
   const events = readList(value.events, (entry) => {
     if (!isRecord(entry) || typeof entry.file !== "string") return null;
     const kind = EVENTS.find((known) => known === entry.kind);
-    return kind ? { kind, file: resolve(entry.file) } : null;
+    return kind
+      ? {
+          kind,
+          file: resolve(entry.file),
+          ...(typeof entry.at === "number" && { at: entry.at }),
+        }
+      : null;
   });
   const extensions = readList(value.extensions, readText);
   return files && events && extensions ? { files, events, extensions } : null;

@@ -30,6 +30,7 @@ function start() {
   let approving: ReviewState["approving"] = null;
   let isReachable = true;
   let isOldPreview = false;
+  let isStale = false;
   let storybookRun = 0;
   const saved = new Map<VariationKey, CheckIssue[]>();
   const sourceNow = () => `${code} ${decision}`;
@@ -91,6 +92,15 @@ function start() {
             return;
           }
           revision += 1;
+          if (isStale) {
+            done({
+              ok: false,
+              error: "tag.tsx changed.",
+              isStale: true,
+              state: state(),
+            });
+            return;
+          }
           const isGone = action.results.some(
             ({ variation }) =>
               !colorSchemes.some((scheme) => variation.endsWith(scheme)),
@@ -164,6 +174,7 @@ function start() {
     connect: (isOn: boolean) => (isReachable = isOn),
     /** Storybook has started again, and the page does not know it yet. */
     restart: (isOld: boolean) => (isOldPreview = isOld),
+    stale: (value: boolean) => (isStale = value),
     /** The next results come from the previews of another Storybook. */
     openNext: () => (storybookRun += 1),
   };
@@ -484,6 +495,21 @@ describe("the queue of check results", () => {
     await vi.advanceTimersByTimeAsync(300);
     await page.answer();
     expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
+  });
+  it("waits for a new Storybook run when a check is stale", async () => {
+    const page = start();
+    page.stale(true);
+    await page.report([]);
+    await page.answer();
+    expect(page.failures).toEqual([null]);
+    page.change();
+    page.read();
+    await page.report([]);
+    expect(page.requests).toHaveLength(1);
+    expect(page.again).toEqual([]);
+    page.stale(false);
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([phone]);
   });
   it("says nothing when a check came from a preview before a restart", async () => {
     const page = start();

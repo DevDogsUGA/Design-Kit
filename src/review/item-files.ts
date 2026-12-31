@@ -40,7 +40,7 @@ export interface ChangedFile {
 
 export interface ItemLists {
   /** Null while every file on the list is as it was when Storybook started. */
-  changed: (item: string) => ChangedFile | null;
+  changed: (item: string, includeUnnamed?: boolean) => ChangedFile | null;
   /** Looks at the files behind the item for a mark that is saved now. */
   describe: (item: string) => Promise<Look>;
   /** True while each of these files has this content. */
@@ -281,13 +281,13 @@ export function createItemFiles({
   }
 
   /** The last file that only one of the lists has, or that has another hash. */
-  const compareValues = (before: FileList, now: FileList) =>
+  const compareValues = (from: Snapshot, before: FileList, now: FileList) =>
     newest(
       [...new Set([...Object.keys(before), ...Object.keys(now)])]
         .filter((key) => before[key] !== now[key])
         .map((key) => ({
           file: key,
-          at: statOf(pathOf(key))?.ctimeMs ?? Date.now(),
+          at: statOf(pathOf(key))?.ctimeMs ?? noteTime(from, pathOf(key)),
         })),
     );
 
@@ -350,9 +350,16 @@ export function createItemFiles({
       let change = changes.get(file);
       if (change === undefined) {
         const event = report.events.findLast((entry) => entry.file === file);
-        change =
-          changeOf(from, file) ??
-          (event ? { file: keyOf(file), at: noteTime(from, file) } : null);
+        const stamp = changeOf(from, file);
+        change = newest([
+          stamp,
+          event
+            ? {
+                file: keyOf(file),
+                at: event.at ?? stamp?.at ?? noteTime(from, file),
+              }
+            : null,
+        ]);
         changes.set(file, change);
       }
       return change;
@@ -395,7 +402,7 @@ export function createItemFiles({
           (file) => isNew(from.publicFiles, file) ?? changeAt(file),
         ),
         ...shared.bytes.map((file) => changeAt(file)),
-        compareValues(from.firstShared, shared.values),
+        compareValues(from, from.firstShared, shared.values),
         takenOver(Object.keys(shown.shared).map(pathOf)),
         ...folders
           .slice(0, 1)
@@ -431,7 +438,7 @@ export function createItemFiles({
       const change = newest([
         ...[...own.bytes, ...others].map((file) => changeAt(file)),
         before
-          ? compareValues(before, files)
+          ? compareValues(from, before, files)
           : changeOfValues(from, own.values),
         takenOver([...Object.keys(files).map(pathOf), ...others]),
       ]);
@@ -467,6 +474,13 @@ export function createItemFiles({
       return sortByPath([...found, ...Object.entries(values)]);
     };
 
+    function changedForItem(id: string, includeUnnamed = false) {
+      const known = changed.get(id) ?? null;
+      return includeUnnamed
+        ? newest([known, ...(loaded.unnamed.get(id) ?? []).map(changeAt)])
+        : known;
+    }
+
     async function describe(id: string): Promise<Look> {
       const mine = [
         ...new Set([...othersOf(id), ...(loaded.unnamed.get(id) ?? [])]),
@@ -499,11 +513,7 @@ export function createItemFiles({
         );
       return {
         // The files can change while this reads them.
-        change: newest([
-          changed.get(id) ?? null,
-          ...(loaded.unnamed.get(id) ?? []).map(changeAt),
-          compare(all),
-        ]),
+        change: newest([changedForItem(id, true), compare(all)]),
         lists: [
           ...lists,
           ...(packages === null ? [] : [{ [PACKAGES_PATH]: packages.hash }]),
@@ -556,7 +566,7 @@ export function createItemFiles({
     }
 
     return {
-      changed: (item) => changed.get(item) ?? null,
+      changed: changedForItem,
       describe,
       async isCurrent(list) {
         for (const [key, hash] of Object.entries(list)) {

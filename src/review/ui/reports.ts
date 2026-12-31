@@ -125,6 +125,7 @@ export interface ReportQueue {
   flush: () => Promise<Failure | null>;
   /** Takes the newest review. */
   update: (state: ReviewState) => void;
+  updateRun: (run: number) => void;
   stop: () => void;
 }
 
@@ -142,6 +143,12 @@ export function createReportQueue(
   },
 ): ReportQueue {
   let state: ReviewState | null = null;
+  let currentRun: number | null = null;
+  /** A refused item needs new previews, even if its review changes again. */
+  const parked = new Map<
+    string,
+    { run: number; reports: Map<string, Report> }
+  >();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<Failure | null> | null = null;
   /** The last result of each variation that is not sent. */
@@ -225,7 +232,20 @@ export function createReportQueue(
         run !== null && pages.length > 0 ? Math.min(...pages) : undefined,
       );
       const now = outcome.state;
-      if (!outcome.ok) {
+      if (!outcome.ok && outcome.isStale && run !== null) {
+        if (currentRun !== null && currentRun > run) handlers.onUnsaved(batch);
+        else {
+          const reports = new Map(
+            batch.map((report) => [nameOf(report), report]),
+          );
+          parked.set(item, { run, reports });
+          for (const [name, report] of waiting)
+            if (report.item.id === item && report.run === run) {
+              reports.set(name, join(reports.get(name), report));
+              waiting.delete(name);
+            }
+        }
+      } else if (!outcome.ok) {
         for (const report of batch) {
           // A newer result can wait under the same name.
           const newer = waiting.get(nameOf(report));
@@ -272,6 +292,11 @@ export function createReportQueue(
   }
   function add(report: Report) {
     const name = nameOf(report);
+    const held = parked.get(report.item.id);
+    if (held && held.run === report.run) {
+      held.reports.set(name, join(held.reports.get(name), report));
+      return;
+    }
     const before = waiting.get(name) ?? unsaved.get(name);
     unsaved.delete(name);
     waiting.set(name, join(before, report));
@@ -305,6 +330,14 @@ export function createReportQueue(
     },
     flush,
     update: take,
+    updateRun(run) {
+      currentRun = run;
+      for (const [item, held] of parked)
+        if (held.run < run) {
+          parked.delete(item);
+          handlers.onUnsaved([...held.reports.values()]);
+        }
+    },
     stop() {
       clearTimeout(timer);
       clearTimeout(pause);
