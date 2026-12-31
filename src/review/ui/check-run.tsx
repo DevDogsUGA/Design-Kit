@@ -114,22 +114,31 @@ function useCheckRun(
   { run: storybookRun, isStarting }: StorybookState,
   {
     report,
+    flush,
     begin,
     skip,
-  }: Pick<Reports, "report"> & Pick<ReportQueue, "begin" | "skip">,
+  }: Pick<Reports, "report" | "flush"> & Pick<ReportQueue, "begin" | "skip">,
   asked: {
     list: readonly AskedCheck[];
     set: Dispatch<SetStateAction<readonly AskedCheck[]>>;
   },
 ): CheckRun & { frames: ReactNode } {
   const [running, setRunning] = useState<Running | null>(null);
+  const latest = useRef(running);
+  useLayoutEffect(() => {
+    latest.current = running;
+  });
   const [missed, setMissed] = useState<CheckRun["missed"]>(null);
   useEffect(() => {
     if (running?.left.length !== 0) return;
-    if (running.missed > 0)
-      setMissed({ item: running.item.id, count: running.missed });
-    setRunning(null);
-  }, [running]);
+    // Until the results are saved, the panel would say "not checked".
+    void flush().then(() => {
+      if (latest.current !== running) return;
+      if (running.missed > 0)
+        setMissed({ item: running.item.id, count: running.missed });
+      setRunning(null);
+    });
+  }, [running, flush]);
   const review = running ? state?.items[running.item.id] : undefined;
   useEffect(() => {
     if (!running || !state) return;

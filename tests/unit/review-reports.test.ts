@@ -28,6 +28,7 @@ function start() {
   let isOldPreview = false;
   let isStale = false;
   let storybookRun = 0;
+  let listed: VariationKey[] = [];
   const saved = new Map<VariationKey, CheckIssue[]>();
   const sourceNow = () => `${code} ${decision}`;
   const state = (): ReviewState => ({
@@ -47,7 +48,10 @@ function start() {
         usedBy: [],
         decisions: [],
         changes: [],
-        variations: [],
+        variations: listed.map((key) => ({
+          ...{ key, story: "plain", device: "phone", theme: "light" },
+          ...{ isApproved: false, issues: saved.has(key) ? [] : null },
+        })),
         missing: [],
         approval: null,
         promoted: null,
@@ -64,6 +68,8 @@ function start() {
   }[] = [];
   const failures: (string | null)[] = [];
   const again: VariationKey[] = [];
+  /** The ones of `again` that the reviewer asked for. */
+  const asked: VariationKey[] = [];
   let refusal: string | null = null;
   function act(action: StudioAction, run?: number): Promise<Outcome> {
     if (action.type !== "report-checks") throw new Error(action.type);
@@ -121,8 +127,11 @@ function start() {
   }
   const queue = createReportQueue(act, {
     onFailure: (failure) => failures.push(failure && failure.error),
-    onUnsaved: (reports) =>
-      again.push(...reports.map(({ variation }) => variation)),
+    onUnsaved(reports) {
+      again.push(...reports.map(({ variation }) => variation));
+      const byReviewer = reports.filter(({ isAsked }) => isAsked);
+      asked.push(...byReviewer.map(({ variation }) => variation));
+    },
   });
   const read = () => queue.update(state());
   read();
@@ -136,7 +145,7 @@ function start() {
       result: { code, issues },
     });
   return {
-    ...{ queue, requests, failures, again, read, add, rerun, saved },
+    ...{ queue, requests, failures, again, asked, read, add, rerun, saved },
     async report(issues: CheckIssue[], variation?: VariationKey) {
       add(issues, variation);
       await vi.advanceTimersByTimeAsync(300);
@@ -171,6 +180,11 @@ function start() {
     /** Storybook has started again, and the page does not know it yet. */
     restart: (isOld: boolean) => (isOldPreview = isOld),
     stale: (value: boolean) => (isStale = value),
+    /** The review lists these variations of the item. */
+    list(keys: VariationKey[]) {
+      listed = keys;
+      revision += 1;
+    },
     /** The next results come from the previews of another Storybook. */
     openNext: () => (storybookRun += 1),
   };
@@ -552,6 +566,20 @@ describe("a run of checks when Storybook starts again", () => {
     // Storybook can start twice after one edit.
     page.queue.updateRun(2);
     expect(page.again).toEqual([...all, ...all]);
+  });
+  it("also repeats what was checked before the run", async () => {
+    const page = open();
+    page.list([...all, "strong/phone/light"]);
+    page.read();
+    await page.report([]);
+    page.stale(true);
+    await page.answer();
+    // The change took back the result of the other story too.
+    page.queue.updateRun(1);
+    expect([...new Set(page.again)].sort()).toEqual(
+      [...all, "strong/phone/light"].sort(),
+    );
+    expect(page.asked).not.toContain("strong/phone/light");
   });
   it("counts no answer about the run before", async () => {
     const page = await startRun();

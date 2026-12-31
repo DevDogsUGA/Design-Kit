@@ -84,8 +84,8 @@ export function issuesOf(story: {
 export interface ReportQueue {
   /**
    * The reviewer runs these checks. When Storybook starts again before all of
-   * them are saved, all of them run again, because the edit behind the restart
-   * can have taken back the ones that were saved.
+   * them are saved, every check of the item runs again, because the edit behind
+   * the restart can have taken back the results that were saved.
    */
   begin: (item: Report["item"], variations: readonly VariationKey[]) => void;
   /** A variation of such a run gave no result in time. */
@@ -310,9 +310,14 @@ export function createReportQueue(
         }
       if (!isNew) return;
       for (const known of runs.values()) {
-        known.left = new Set(known.variations);
-        const checks = [...known.variations].map((variation) => ({
-          ...{ item: known.item, variation, isAsked: true },
+        const listed = state?.items[known.item.id]?.variations ?? [];
+        known.left = new Set([
+          ...known.variations,
+          ...listed.map(({ key }) => key),
+        ]);
+        const checks = [...known.left].map((variation) => ({
+          ...{ item: known.item, variation },
+          isAsked: known.variations.has(variation),
         }));
         for (const name of checks.map(nameOf)) {
           const report = unsaved.get(name);
