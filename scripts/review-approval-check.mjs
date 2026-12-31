@@ -495,6 +495,18 @@ try {
       { timeout: 45_000 },
     );
   };
+  const readRun = async () =>
+    (await context.request.get(`${origin}/_design-kit/storybook`)).json();
+  /** Waits until the studio shows a later Storybook than this one. */
+  const laterThan = async (run) => {
+    const end = Date.now() + 60_000;
+    for (let now; !now || now.isStarting || now.run <= run;) {
+      if (Date.now() > end) throw new Error("Storybook did not start again.");
+      await page.waitForTimeout(300);
+      now = await readRun();
+    }
+    await page.waitForTimeout(1000);
+  };
   /**
    * Waits for the restart after a change to a file behind the item on the screen,
    * and for the page to hear of it.
@@ -505,9 +517,7 @@ try {
         new URL(response.url()).pathname === "/_design-kit/storybook";
       return isAnswer ? response.json().catch(() => null) : null;
     };
-    const { run } = await (
-      await context.request.get(`${origin}/_design-kit/storybook`)
-    ).json();
+    const { run } = await readRun();
     const heard = page.waitForResponse(
       async (response) => {
         const now = await readStorybook(response);
@@ -1083,6 +1093,7 @@ try {
   await at("/review/approval-panel/approve");
   await button("Approve").click();
   await dialog.getByText("design-approvals/approval-panel.json").waitFor();
+  const { run: runOfApproval } = await readRun();
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await openNextOf("Panel");
   const approved = (await readState()).items["approval-panel"];
@@ -1104,6 +1115,8 @@ try {
   await at("/review/approval-sidebar/variations?story=plain");
   await step("Checks").click();
   await at("/review/approval-sidebar/checks");
+  // The approval moved Panel, and Sidebar imports it.
+  await laterThan(runOfApproval);
   await settled(1);
   await button("Run checks").click();
   const search = page.getByRole("searchbox", { name: "Find an item" });
