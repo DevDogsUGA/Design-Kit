@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { watchPreviewErrors } from "./preview-errors.mjs";
 import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
@@ -175,24 +176,7 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  /** True from a change that starts Storybook again until its next preview. */
-  let isRestartWanted = false;
-  page.on("pageerror", (error) => {
-    // Storybook ends while its old preview reads the list of stories. The studio
-    // opens that preview again.
-    const isOldPreview =
-      error.message === "Failed to fetch" &&
-      error.stack?.includes("getStoryIndexFromServer");
-    // Or the old preview has just loaded, and its Vite client finds no server.
-    const isOldClient =
-      isRestartWanted &&
-      error.message.startsWith("WebSocket closed without opened") &&
-      error.stack?.includes("/@vite/client");
-    if (!isOldPreview && !isOldClient)
-      errors.push(
-        `${new Date().toISOString()} ${error.message} ${error.stack ?? ""}`,
-      );
-  });
+  const previewErrors = watchPreviewErrors(page, origin);
   page.on("response", async (response) => {
     if (response.status() < 400 || !response.url().startsWith(origin)) return;
     errors.push(`${response.status()} ${response.url()}`);
@@ -1415,7 +1399,6 @@ try {
   const notices = [];
   const propsThen = [];
   for (const isAdded of [true, false]) {
-    isRestartWanted = true;
     if (isAdded)
       // Vite looks for ".js" before ".tsx".
       writeFileSync(
@@ -1432,7 +1415,6 @@ export const Badge = () => createElement("strong", null, "Taken over");
     propsThen.push((await readProps()).join());
     await settled();
     texts.push(await oneBadge.innerText());
-    isRestartWanted = false;
   }
   check(
     "The previews say that Storybook starts again, and then open by themselves",
@@ -1507,6 +1489,7 @@ export const Badge = () => createElement("strong", null, "Taken over");
   );
 
   check("axe finds nothing", found.length === 0, found.join("\n      "));
+  errors.push(...previewErrors());
   check(
     "No error in the page",
     errors.length === 0,

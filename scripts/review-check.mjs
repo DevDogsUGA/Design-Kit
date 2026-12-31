@@ -18,6 +18,7 @@ import {
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { watchPreviewErrors } from "./preview-errors.mjs";
 import { refuseExisting } from "./refuse-existing.mjs";
 
 const app = resolve(process.argv[2]);
@@ -182,7 +183,7 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  const previewErrors = watchPreviewErrors(page, origin);
   page.on("console", (message) => {
     if (message.type() === "error" && message.location().url.startsWith(origin))
       errors.push(message.text());
@@ -763,6 +764,7 @@ try {
     () => document.documentElement.scrollWidth - innerWidth,
   );
   check("The studio fits a narrow window", overflow <= 0, `${overflow} px`);
+  errors.push(...previewErrors());
   check("No errors in the studio", errors.length === 0, errors.join(" | "));
 } catch (error) {
   check("The check ran to the end", false, error.stack);

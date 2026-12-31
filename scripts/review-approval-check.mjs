@@ -28,6 +28,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { setInterval } from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { watchPreviewErrors } from "./preview-errors.mjs";
 import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
@@ -284,6 +285,7 @@ let browser;
 let page;
 let agent;
 const errors = [];
+let previewErrors = () => [];
 /** Why the studio refused an action. Many steps want that. */
 const refusals = [];
 try {
@@ -355,27 +357,7 @@ try {
     () => devtools.send("HeapProfiler.collectGarbage").catch(() => {}),
     10_000,
   ).unref();
-  /** When the studio heard that Storybook starts. */
-  const startingAt = [];
-  /** A preview can lose its Storybook while it loads. No other time is fine. */
-  const lostModules = [];
-  page.on("pageerror", (error) => {
-    if (
-      error.message.startsWith("Failed to fetch dynamically imported module")
-    ) {
-      lostModules.push({ at: Date.now(), text: error.message });
-      return;
-    }
-    // Storybook ends while its old preview reads the list of stories, or while
-    // the Vite client of that preview connects. The studio opens it again.
-    const isOldPreview =
-      (error.message === "Failed to fetch" &&
-        error.stack?.includes("getStoryIndexFromServer")) ||
-      (error.message.startsWith("WebSocket closed without opened") &&
-        error.stack?.includes("/@vite/client"));
-    if (!isOldPreview)
-      errors.push(`${error.message} ${error.stack?.split("\n")[1] ?? ""}`);
-  });
+  previewErrors = watchPreviewErrors(page, origin);
   page.on("console", (message) => {
     const { url } = message.location();
     // The next listener says more about a request that failed.
@@ -388,10 +370,6 @@ try {
   });
   page.on("response", async (response) => {
     if (!response.url().startsWith(origin)) return;
-    if (new URL(response.url()).pathname === "/_design-kit/storybook") {
-      const storybook = await response.json().catch(() => null);
-      if (storybook?.isStarting) startingAt.push(Date.now());
-    }
     if (response.request().method() === "POST" && response.ok()) {
       const answer = await response.json().catch(() => null);
       if (answer?.ok === false)
@@ -1828,6 +1806,7 @@ try {
   });
   await canApprove();
   isHeld = true;
+  const { run: runOfEdit } = await readRun();
   const { source: oldSource } = (await readState()).items[moved];
   writeFileSync(
     join(app, chipFile),
@@ -1924,6 +1903,10 @@ try {
     "only old code or an old Storybook was refused": tooSoon.every(
       ({ source, run }) => source === oldSource || run < lastMark.run,
     ),
+    // One edit needs one restart. A second one can come when Storybook writes a
+    // file while it starts.
+    "one edit started Storybook at most twice":
+      lastMark.run > runOfEdit && lastMark.run - runOfEdit <= 2,
     "the new code has results": variations.every(
       ({ story, issues }) => story !== "strong" || issues,
     ),
@@ -1934,7 +1917,7 @@ try {
     broken.length === 0,
     broken.length > 0
       ? `Not true: ${broken.join(", ")}. New code: ${newSource}. ${JSON.stringify(shownAt)}`
-      : `${tooSoon.length} refused, ${heldUpdates.length} messages held`,
+      : `${tooSoon.length} refused, ${heldUpdates.length} messages held, ${lastMark.run - runOfEdit} restarts`,
   );
   check(
     "The old picture stays until the new page has rendered",
@@ -2006,6 +1989,36 @@ try {
   check(
     "A save without a change just after a mark keeps the mark",
     isMarked(await readState()),
+  );
+
+  // The first results come from the Storybook before, and the server refuses
+  // them. The studio runs those checks again without another click.
+  await page.goto(`${origin}/review/${moved}/checks`);
+  await settled(1);
+  const uncheckedNow = ({ items }) =>
+    items[moved].variations.filter(({ issues }) => issues === null);
+  const { code: codeBefore } = (await readState()).items[moved];
+  const { run: runOfChecks } = await readRun();
+  const refusedBefore = refusals.length;
+  edit("Five");
+  await stateWith(({ items }) => items[moved].code !== codeBefore);
+  await button("Run checks").click();
+  await panel.getByRole("progressbar").waitFor();
+  const { run: runOfClick, isStarting: isTooLate } = await readRun();
+  await laterThan(runOfChecks);
+  await panel
+    .getByRole("progressbar")
+    .waitFor({ state: "detached", timeout: 90_000 });
+  const afterChecks = await stateWith(
+    (state) => uncheckedNow(state).length === 0,
+    30_000,
+  ).catch(readState);
+  check(
+    'After "Run checks" right before a restart, every variation is checked',
+    runOfClick === runOfChecks &&
+      !isTooLate &&
+      uncheckedNow(afterChecks).length === 0,
+    `${uncheckedNow(afterChecks).length} of ${total} unchecked, ${refusals.length - refusedBefore} answers refused before that`,
   );
   await page.goto(`${origin}/review/${moved}/variations?story=plain`);
   await settled(perStory);
@@ -2242,14 +2255,12 @@ try {
     found.length === 0,
     [...new Set(found)].join("\n      "),
   );
-  const isNearRestart = ({ at }) =>
-    startingAt.some((time) => Math.abs(time - at) < 2000);
-  for (const lost of lostModules)
-    if (!isNearRestart(lost)) errors.push(lost.text);
+  errors.push(...previewErrors());
   check("No errors in the studio", errors.length === 0, errors.join(" | "));
 } catch (error) {
   check("The check ran to the end", false, error.stack);
   if (shots) await page?.screenshot({ path: join(shots, "failure.png") });
+  errors.push(...previewErrors());
   if (errors.length > 0) console.log(`Errors so far:\n${errors.join("\n")}`);
   const last = refusals.at(-1);
   if (last) console.log(`The last thing that the studio refused:\n${last}`);
