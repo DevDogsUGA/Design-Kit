@@ -18,7 +18,7 @@ import { type RunCommand, sha256 } from "../core/transaction";
 import { isInside } from "./commit-files";
 
 export interface PackageFiles {
-  /** By folder, a hash of the names, sizes and times in it. */
+  /** By folder with files, a hash of the names, sizes and times in it. */
   folders: ReadonlyMap<string, string>;
   /** Changes with every one of them. */
   hash: string;
@@ -41,7 +41,7 @@ export interface PackageFilesOptions {
 const TURN_MS = 15;
 /** Tools write these while a preview shows, and no preview loads them. */
 const CACHES = new Set([
-  ...[".cache", ".vite", ".vite-temp", ".vitest", ".vitest-cache"],
+  ...[".cache", ".tmp", ".vite", ".vite-temp", ".vitest", ".vitest-cache"],
 ]);
 /** The notes of a package manager about its last run. */
 const NOTES =
@@ -58,6 +58,7 @@ export async function readPackageFiles({
   turnMs = TURN_MS,
 }: PackageFilesOptions): Promise<PackageFiles> {
   const found = new Map<string, string>();
+  const visited = new Set<string>();
   const linked = new Set<string>();
   let files = 0;
   let longestTurnMs = 0;
@@ -71,19 +72,19 @@ export async function readPackageFiles({
     turn = performance.now();
   }
 
-  async function walk(start: string, isSkipped: (path: string) => boolean) {
+  async function walk(start: string) {
     const queue = [start];
     for (let folder = queue.pop(); folder !== undefined; folder = queue.pop()) {
-      if (found.has(folder)) continue;
+      if (visited.has(folder)) continue;
+      visited.add(folder);
       const lines: string[] = [];
       const isPackages = basename(folder) === PACKAGES;
       for (const entry of entriesIn(folder)) {
         const { name } = entry;
         const path = join(folder, name);
         if (isPackages && (CACHES.has(name) || NOTES.test(name))) continue;
-        if (isSkipped(path)) continue;
         if (entry.isDirectory()) queue.push(path);
-        else {
+        else if (!BUILD_INFO.test(name)) {
           files += 1;
           const stamp = entry.isSymbolicLink() ? linkStamp(path) : null;
           if (stamp) linked.add(path);
@@ -91,31 +92,30 @@ export async function readPackageFiles({
         }
         await rest();
       }
-      found.set(folder, sha256(lines.sort().join("\n")));
+      // A type check can make a folder that has nothing for a preview.
+      if (lines.length > 0) found.set(folder, sha256(lines.sort().join("\n")));
       await rest();
     }
   }
 
-  const everything = () => false;
   for (const folder of folders)
-    if (isFolder(join(folder, PACKAGES)))
-      await walk(join(folder, PACKAGES), everything);
+    if (isFolder(join(folder, PACKAGES))) await walk(join(folder, PACKAGES));
 
   // A set also visits what the loop adds, such as the links of a linked package.
   const seen = new Set<string>();
   for (const link of linked) {
     const target = realPathOf(link);
-    if (target === null || seen.has(target) || found.has(target)) continue;
+    if (target === null || seen.has(target) || visited.has(target)) continue;
     seen.add(target);
     if (!isFolder(target)) continue;
     if (!isInside(root, target)) {
-      await walk(packagesAround(target) ?? target, everything);
+      await walk(packagesAround(target) ?? target);
       continue;
     }
     // Git knows the other files of the package, and the source reader has them.
     for (const path of await listIgnored(target, run)) {
       if (isInside(appDir, path) || isInside(path, appDir)) continue;
-      if (isFolder(path)) await walk(path, (one) => BUILD_INFO.test(one));
+      if (isFolder(path)) await walk(path);
       else if (!BUILD_INFO.test(path)) {
         files += 1;
         found.set(path, fileStamp(statOf(path)));

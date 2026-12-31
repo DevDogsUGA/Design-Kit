@@ -590,6 +590,46 @@ describe("a path without a file (F6, F7)", () => {
   });
 });
 
+describe("a type check (S1)", () => {
+  const written = [
+    ["in the app", "node_modules/.tmp/tsconfig.app.tsbuildinfo"],
+    ["in the repository", "../../node_modules/.tmp/tsconfig.tsbuildinfo"],
+    ["in an installed package", "node_modules/react/tsconfig.tsbuildinfo"],
+    ["in a linked package", "../../packages/team/dist/tsconfig.tsbuildinfo"],
+    [
+      "in a new folder of a linked package",
+      "../../packages/team/dist/.info/tsconfig.tsbuildinfo",
+    ],
+    [
+      "in a workspace package",
+      "../../packages/alias/node_modules/.tmp/tsconfig.tsbuildinfo",
+    ],
+    [
+      "in a workspace package without other packages",
+      "../../packages/team/node_modules/.tmp/tsconfig.tsbuildinfo",
+    ],
+  ] as const;
+
+  it.each(written)("changes no mark when it writes %s", async (_, path) => {
+    const book = await openStarted();
+    await finish(book, "ui-button");
+    write(path, "{}");
+    await finish(book, "ui-tooltip");
+    expect(await has(book, "ui-button")).toEqual(BOTH);
+    write(path, "{ }");
+    await start();
+    expect(await has(book, "ui-button")).toEqual(BOTH);
+    expect(await has(book, "ui-tooltip")).toEqual(BOTH);
+  });
+
+  it.each(written)("stops no approval when it writes %s", async (_, path) => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    duringChecks = () => write(path, "{}");
+    await act(book, { type: "approve", item: "draft-chip" });
+  });
+});
+
 describe("a saved mark", () => {
   it.each<[string, () => unknown]>([
     [
