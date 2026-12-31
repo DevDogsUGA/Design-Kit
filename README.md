@@ -167,11 +167,26 @@ Each preview is a page of Storybook at the real width and height of the device, 
 
 In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
 
-Storybook restarts when a file can take over an import, such as `card.ts` beside `card/index.ts`, or when you delete a file that another file can replace. A change to builder settings or to files of a tracked installed package also restarts Storybook. Installing a package for the first time can leave it running. After a package restart, or when the installed file stamps differ from the last review, the studio asks Vite to prepare its dependencies again. If the app sets the same Vite `cacheDir` for both Storybooks, Vite rebuilds their shared cache.
+An edit shows in the previews at once. A check, a mark or an approval of an item counts only when Storybook started after the last change to the files behind that item. These files are:
 
-A preview that changes can stay in the same Storybook run when one proven input changes once and the answer at its normal address changes. A new path with one content or an answer that matches the file's own text can also stay in the same run. Storybook restarts for a transformed file edited before its first load, for multiple edits before proof, and when a change leaves the answer the same. An edit to a CSS module with class names hashed from its address also restarts Storybook. The studio reloads the previews and keeps your comments, decisions and unsaved note. After a package restart or a restart for a file outside the inputs of every review item, the studio reopens all checks and variation marks for items without a current approval.
+- the item's own files, and each other file that its preview has loaded
+- the style sheets of the theme, and what `.storybook/` imports
+- settings and manifests, such as `package.json`, `vite.config.ts`, `tsconfig.json` and `.env`
+- public files and installed packages
+- a new or deleted file that changes where one of their imports leads, such as `card.ts` beside `card/index.ts`
 
-This review requires a Storybook install with `node_modules`. Storybook 11 does not support Yarn Plug'n'Play. The preview proof has three plugin limits. A plugin can mix earlier and current code in one answer, read inputs without reporting them to Storybook, or keep a disk cache across a restart.
+An edit to another component does nothing to the item. After an edit to one of these files, Storybook starts again when someone needs a result for the item. That is when the item is on the screen, or when you mark or approve it. The studio first waits until these files did not change for one second. When a file changes again during each start, this wait grows to 30 seconds. While it waits, the studio names the file that changed last. It never starts Storybook again while an approval runs.
+
+A restart keeps your comments, decisions and unsaved note, and the marks whose files are still the same. After a change to an installed package, or to a workspace package that Vite has prepared, Vite prepares its packages again. After an edit, the review ends only when Storybook fails to start four times in a row.
+
+The studio cannot see these cases:
+
+- A plugin mixes old and new code in one answer.
+- A plugin reads a file that is not behind the item, and tells Storybook nothing about it.
+- A plugin has a cache of its own on the disk that survives a restart.
+- A file of an installed package has several hard links, and an edit in place keeps its size and restores its old time.
+
+The review needs a `node_modules` folder. Storybook 11 does not support Yarn Plug'n'Play.
 
 The Settings button sets the theme of the studio in this browser, and edits `design-kit.json`. A save changes only the settings that you edited, and keeps your comments. The studio refuses a save while an approval or another Design-Kit command runs. When the generated Storybook files have to change too, the window names the command to run, and says when to start the studio again.
 
