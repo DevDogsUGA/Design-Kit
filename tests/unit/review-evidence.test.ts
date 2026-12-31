@@ -444,6 +444,19 @@ describe("a mark and a check after an edit", () => {
   });
 });
 
+it("counts again when the reader learns that a loaded file belongs to another item (H3)", async () => {
+  const book = await openStarted();
+  write("src/ui/fresh.tsx", "export const Fresh = () => null;\n");
+  report.files.push({ file: at("src/ui/fresh.tsx"), stories: null });
+  expect(await ask(book, await markOf(book, "ui-tooltip"))).toMatchObject({
+    isStale: true,
+  });
+  component("ui/fresh", "// fresh");
+  expect(await ask(book, await markOf(book, "ui-tooltip"))).toMatchObject({
+    ok: true,
+  });
+});
+
 describe("a saved mark", () => {
   it.each<[string, () => unknown]>([
     [

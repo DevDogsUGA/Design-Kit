@@ -442,7 +442,8 @@ export function createItemFiles({
     ): Promise<ChangedFile | null> {
       const files = sources[item.id]?.files ?? {};
       const own = await splitByValue(files);
-      const others = othersOf(item.id);
+      const others = namedOf(item.id);
+      const unsure = loaded.unsure.get(item.id) ?? [];
       ownBytes.set(item.id, own.bytes);
       const before = from.first.get(item.id);
       const name = `item ${item.id}`;
@@ -454,13 +455,22 @@ export function createItemFiles({
         takenOver([...Object.keys(files).map(pathOf), ...others]),
       ]);
       if (!before) from.first.set(item.id, files);
-      return keep(from, name, change);
+      return newest([
+        keep(from, name, change),
+        // Nothing keeps these, because the next look can know whose they are.
+        ...unsure.map((file) => changeAt(file)),
+        takenOver(unsure),
+      ]);
     }
 
     /** The style sheets behind index files, and what only a page has loaded. */
-    const othersOf = (id: string): string[] => [
+    const namedOf = (id: string): string[] => [
       ...Object.keys(shown.items[id]?.styles ?? {}).map(pathOf),
       ...(loaded.files.get(id) ?? []),
+    ];
+    const othersOf = (id: string): string[] => [
+      ...namedOf(id),
+      ...(loaded.unsure.get(id) ?? []),
     ];
     const ownBytes = new Map<string, string[]>();
     const forAll = await changedForAll(from);
@@ -602,6 +612,11 @@ export function createItemFiles({
   ): {
     files: Map<string, string[]>;
     /**
+     * By item, the files that the reader does not know, and that a page asked
+     * for without a story, or before it showed this item.
+     */
+    unsure: Map<string, string[]>;
+    /**
      * By item without a page that has said what it loaded. Every loaded file
      * that the reader does not know can be one of its files.
      */
@@ -636,6 +651,7 @@ export function createItemFiles({
     for (const file of given) if (!statOf(file)) known.add(file);
     for (const file of known) given.add(file);
     const files = new Map<string, string[]>();
+    const unsure = new Map<string, string[]>();
     const unnamed = new Map<string, string[]>();
     for (const { id, stories } of items) {
       const own = sources[id]?.files ?? {};
@@ -656,11 +672,14 @@ export function createItemFiles({
       const near = [...pages].flatMap((page) => [
         ...(nearComponent.get(page) ?? []),
       ]);
-      files.set(id, [
-        ...new Set(
-          [...mine, ...[...nobody, ...near].filter(isUnknown)].filter(isMine),
+      const named = new Set(mine.filter(isMine));
+      files.set(id, [...named]);
+      unsure.set(
+        id,
+        [...new Set([...nobody, ...near])].filter(
+          (file) => isUnknown(file) && isMine(file) && !named.has(file),
         ),
-      ]);
+      );
       if (mine.length === 0)
         unnamed.set(
           id,
@@ -669,7 +688,7 @@ export function createItemFiles({
             .filter((file) => isUnknown(file) && isMine(file)),
         );
     }
-    return { files, unnamed };
+    return { files, unsure, unnamed };
   }
 
   function listMoved(from: Snapshot): string[] {
