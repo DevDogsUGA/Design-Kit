@@ -338,6 +338,11 @@ export function createItemFiles({
 
   // ---- The lists
 
+  function findSnapshot(): Snapshot {
+    if (snapshot) return snapshot;
+    throw new Error("Nobody has remembered the files of the previews yet.");
+  }
+
   async function read(
     items: readonly ListedItem[],
     sources: Readonly<Record<string, Pick<ItemSources, "files">>>,
@@ -350,9 +355,7 @@ export function createItemFiles({
       items,
       settings.filter((file) => CONFIG_SCRIPT.test(basename(file))),
     );
-    const from = snapshot;
-    if (from === null)
-      throw new Error("Nobody has remembered the files of the previews yet.");
+    const from = findSnapshot();
     const loaded = readLoaded(items, sources, shown, from.given);
     const shared = await splitByValue(shown.shared);
 
