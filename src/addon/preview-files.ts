@@ -128,7 +128,7 @@ export function fileAtAddress(root: string, address: string): string | null {
 }
 
 /** The address without the time that a hot update adds. */
-function cleanAddress(address: string): string {
+export function cleanAddress(address: string): string {
   const url = new URL(address, "http://localhost");
   const query = url.search
     .slice(1)

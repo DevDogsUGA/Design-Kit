@@ -12,6 +12,7 @@ describe("the files that a page reports", () => {
   let look: (names: string[]) => void;
   let sent: unknown[];
   let location: { origin: string; href: string; search: string };
+  let hide: (event: { persisted: boolean }) => void;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -20,7 +21,9 @@ describe("the files that a page reports", () => {
     open("button--default");
     vi.stubGlobal("location", location);
     vi.stubGlobal("document", { visibilityState: "visible" });
-    vi.stubGlobal("window", { addEventListener: vi.fn() });
+    vi.stubGlobal("window", {
+      addEventListener: (_: string, listen: typeof hide) => (hide = listen),
+    });
     vi.stubGlobal(
       "PerformanceObserver",
       class {
@@ -85,28 +88,59 @@ describe("the files that a page reports", () => {
     vi.runAllTimers();
     expect(sent).toEqual([]);
   });
+
+  it("come with a goodbye when the page closes", () => {
+    sendPageLoads();
+    look([`${ORIGIN}/button.ts`]);
+    hide({ persisted: false });
+    expect(
+      sent.map((loads) => {
+        const { addresses, isGone } = parsePageLoads(loads)!;
+        return [addresses, isGone];
+      }),
+    ).toEqual([
+      [["/button.ts"], false],
+      [[], true],
+    ]);
+  });
+
+  it("come without a goodbye when the browser keeps the page", () => {
+    sendPageLoads();
+    look([`${ORIGIN}/button.ts`]);
+    hide({ persisted: true });
+    expect(sent.map((loads) => parsePageLoads(loads)!.isGone)).toEqual([false]);
+  });
 });
 
 describe("the report of the addon", () => {
   let root: string;
+  let looks: number;
   beforeEach(() => {
+    vi.useFakeTimers();
+    looks = 0;
     root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-loaded-")));
     for (const name of ["shared.ts", "button.ts", "card.ts"])
       writeFileSync(join(root, name), "");
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.useRealTimers();
+    rmSync(root, { recursive: true, force: true });
+  });
 
   const loaded = () =>
     createLoadedFiles(root, {
-      sourcesOf: (address) => [join(root, address)],
+      sourcesOf: (address) => {
+        looks += 1;
+        return [join(root, address)];
+      },
     });
   const inRoot = (name: string) => join(root, name);
 
   it("says which other stories a page has shown", () => {
     const list = loaded();
-    const page = "1";
-    list.name({ page, story: "button--a", addresses: ["/shared.ts"] });
-    list.name({ page, story: "card--a", addresses: ["/card.ts"] });
+    const page = { page: "1", isGone: false };
+    list.name({ ...page, story: "button--a", addresses: ["/shared.ts"] });
+    list.name({ ...page, story: "card--a", addresses: ["/card.ts"] });
     const report = list.report([]);
     expect(report.files).toEqual([
       {
@@ -123,11 +157,86 @@ describe("the report of the addon", () => {
 
   it("keeps two pages apart", () => {
     const list = loaded();
-    list.name({ page: "1", story: "button--a", addresses: ["/button.ts"] });
-    list.name({ page: "2", story: "card--a", addresses: ["/card.ts"] });
+    const isGone = false;
+    list.name({
+      ...{ page: "1", story: "button--a", isGone },
+      addresses: ["/button.ts"],
+    });
+    list.name({
+      ...{ page: "2", story: "card--a", isGone },
+      addresses: ["/card.ts"],
+    });
     expect(list.report([]).files).toEqual([
       { file: inRoot("button.ts"), stories: ["button--a"] },
       { file: inRoot("card.ts"), stories: ["card--a"] },
+    ]);
+  });
+
+  it("has each file once, however many times it was saved", () => {
+    const list = loaded();
+    for (let time = 1_000_000_000_000; time < 1_000_000_000_500; time += 1) {
+      list.ask(`/button.ts?t=${time}`);
+      list.name({
+        ...{ page: "1", story: "button--a", isGone: false },
+        addresses: [`/button.ts?t=${time}`],
+      });
+    }
+    expect(list.report([]).files).toEqual([
+      { file: inRoot("button.ts"), stories: ["button--a"] },
+    ]);
+    expect(looks).toBe(1);
+  });
+
+  it("says that nobody has named the newest code of a file", () => {
+    const list = loaded();
+    const [old, next] = ["/button.ts", "/button.ts?t=1000000000000"];
+    const page = { page: "1", story: "button--a", isGone: false };
+    list.ask(old);
+    list.name({ ...page, addresses: [old] });
+    list.ask(next);
+    const file = inRoot("button.ts");
+    expect(list.report([]).files).toEqual([
+      { file, stories: ["button--a"] },
+      { file, stories: null },
+    ]);
+    list.name({ ...page, addresses: [next] });
+    expect(list.report([]).files).toEqual([{ file, stories: ["button--a"] }]);
+  });
+
+  it("keeps the files and the near stories of a page that is gone", () => {
+    const list = loaded();
+    const page = { page: "1", isGone: false };
+    list.name({ ...page, story: "button--a", addresses: ["/shared.ts"] });
+    list.name({ ...page, story: "card--a", addresses: ["/card.ts"] });
+    const before = list.report([]).files;
+    list.name({ page: "1", story: "card--a", addresses: [], isGone: true });
+    vi.advanceTimersByTime(60_000);
+    expect(list.report([]).files).toEqual(before);
+    // The page is forgotten, so a story of the same name is another page now.
+    list.name({ ...page, story: "chip--a", addresses: ["/button.ts"] });
+    expect(list.report([]).files).toEqual([
+      ...before,
+      { file: inRoot("button.ts"), stories: ["chip--a"] },
+    ]);
+  });
+
+  it("takes a list that arrives just after the goodbye of its page", () => {
+    const list = loaded();
+    const page = { page: "1", isGone: false };
+    list.name({ ...page, story: "button--a", addresses: ["/shared.ts"] });
+    list.name({ page: "1", story: "card--a", addresses: [], isGone: true });
+    vi.advanceTimersByTime(1000);
+    list.report([]);
+    list.name({ ...page, story: "card--a", addresses: ["/card.ts"] });
+    expect(list.report([]).files).toEqual([
+      {
+        ...{ file: inRoot("shared.ts"), stories: ["button--a"] },
+        nearStories: ["card--a"],
+      },
+      {
+        ...{ file: inRoot("card.ts"), stories: ["card--a"] },
+        nearStories: ["button--a"],
+      },
     ]);
   });
 });

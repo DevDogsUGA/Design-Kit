@@ -72,5 +72,5 @@ export function parsePageLoads(value: unknown): PageLoads | null {
   const { page, story } = value;
   if (typeof page !== "string" || typeof story !== "string") return null;
   const addresses = readList(value.addresses, readText);
-  return addresses && { page, story, addresses };
+  return addresses && { page, story, addresses, isGone: value.isGone === true };
 }

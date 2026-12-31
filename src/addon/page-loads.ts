@@ -3,6 +3,8 @@ import { type PageLoads, PREVIEW_FILES_PATH } from "../review/frame-messages";
 
 /** The files of one page arrive close together. */
 const GATHER_MS = 50;
+/** A browser refuses more than 64 KiB for a page that closes. */
+const MAX_LAST_BYTES = 60_000;
 
 /** Storybook writes the story of now into the address of the page. */
 const storyNow = () => new URLSearchParams(location.search).get("id");
@@ -14,22 +16,25 @@ export function sendPageLoads(): void {
   let waiting = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  function send() {
-    clearTimeout(timer);
-    timer = undefined;
-    if (waiting.size === 0 || story === null) return;
-    const loads: PageLoads = { page, story, addresses: [...waiting] };
-    waiting = new Set();
-    // This also arrives when the page closes at this moment.
+  function post(loads: PageLoads, isClosing: boolean) {
+    const body = JSON.stringify(loads);
     void fetch(PREVIEW_FILES_PATH, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(loads),
-      // A browser refuses a larger body with this option.
-      keepalive: document.visibilityState === "hidden",
+      body,
+      // With this option it also arrives when the page closes at this moment.
+      keepalive: isClosing && body.length < MAX_LAST_BYTES,
     }).catch(() => {
       // Storybook ends. The next one asks the pages again.
     });
+  }
+  function send(isClosing = false) {
+    clearTimeout(timer);
+    timer = undefined;
+    if (waiting.size === 0 || story === null) return;
+    const addresses = [...waiting];
+    waiting = new Set();
+    post({ page, story, addresses, isGone: false }, isClosing);
   }
   new PerformanceObserver((list) => {
     const next = storyNow();
@@ -42,7 +47,12 @@ export function sendPageLoads(): void {
       if (origin === location.origin && pathname !== PREVIEW_FILES_PATH)
         waiting.add(pathname + search);
     }
-    timer ??= setTimeout(send, GATHER_MS);
+    timer ??= setTimeout(() => send(), GATHER_MS);
   }).observe({ type: "resource", buffered: true });
-  window.addEventListener("pagehide", send);
+  window.addEventListener("pagehide", ({ persisted }) => {
+    send(true);
+    // The browser can show a page again that it keeps.
+    if (!persisted && story !== null)
+      post({ page, story, addresses: [], isGone: true }, true);
+  });
 }

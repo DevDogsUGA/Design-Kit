@@ -4,7 +4,12 @@
  */
 import type { PageLoads } from "../review/frame-messages";
 import type { PreviewReport } from "../review/preview-report";
-import { fileAtAddress, type PreviewFiles } from "./preview-files";
+import {
+  cleanAddress,
+  fileAtAddress,
+  parseDevAddress,
+  type PreviewFiles,
+} from "./preview-files";
 
 type FileEvent = PreviewReport["events"][number];
 
@@ -17,44 +22,83 @@ export interface LoadedFiles {
   report: (extensions: readonly string[]) => PreviewReport;
 }
 
+/** A list of a page can arrive after the goodbye of the page. */
+const LATE_MS = 10_000;
+
+interface LoadedFile {
+  address: string;
+  stories: Set<string>;
+  /** Every story of the pages that have loaded the file. */
+  near: Set<string>;
+  /**
+   * The newest address by address without a time, because each save gives a new
+   * time.
+   */
+  asked: Map<string, { address: string; isNamed: boolean }>;
+}
+
+interface Page {
+  stories: Set<string>;
+  files: Set<LoadedFile>;
+  goneAt: number | null;
+}
+
 export function createLoadedFiles(
   root: string,
   files: Pick<PreviewFiles, "sourcesOf">,
 ): LoadedFiles {
-  /** By address that has a file. Empty until a page names it. */
-  const stories = new Map<string, Set<string>>();
-  const pages = new Map<
-    string,
-    { stories: Set<string>; addresses: Set<string> }
-  >();
+  const loaded = new Map<string, LoadedFile>();
+  const pages = new Map<string, Page>();
   /** By kind and file, because a file can change a thousand times. */
   const events = new Map<string, FileEvent>();
 
-  function storiesOf(address: string): Set<string> | null {
-    // A hot update adds the time, and a page can add a hash.
-    const known = stories.get(address);
+  function fileOf(address: string): LoadedFile | null {
+    const path = parseDevAddress(root, address);
+    if (path === null) return null;
+    const known = loaded.get(path);
     if (known) return known;
     if (fileAtAddress(root, address) === null) return null;
-    const found = new Set<string>();
-    stories.set(address, found);
+    const found: LoadedFile = {
+      address: cleanAddress(address),
+      stories: new Set(),
+      near: new Set(),
+      asked: new Map(),
+    };
+    loaded.set(path, found);
     return found;
   }
 
+  /** Keeps what the page said about its files, because each file has it too. */
+  function forgetPages() {
+    for (const [name, { goneAt }] of pages)
+      if (goneAt !== null && Date.now() - goneAt > LATE_MS) pages.delete(name);
+  }
+
   return {
-    ask: (address) => void storiesOf(address),
-    name({ page, story, addresses }) {
-      const known = pages.get(page) ?? {
-        stories: new Set(),
-        addresses: new Set(),
+    ask(address) {
+      const file = fileOf(address);
+      if (!file) return;
+      const clean = cleanAddress(address);
+      if (file.asked.get(clean)?.address !== address)
+        file.asked.set(clean, { address, isNamed: false });
+    },
+    name({ page: name, story, addresses, isGone }) {
+      const page = pages.get(name) ?? {
+        ...{ stories: new Set(), files: new Set(), goneAt: null },
       };
-      pages.set(page, known);
-      known.stories.add(story);
+      pages.set(name, page);
+      if (isGone) page.goneAt = Date.now();
+      page.stories.add(story);
       for (const address of addresses) {
-        const named = storiesOf(address);
-        if (!named) continue;
-        named.add(story);
-        known.addresses.add(address);
+        const file = fileOf(address);
+        if (!file) continue;
+        page.files.add(file);
+        file.stories.add(story);
+        const asked = file.asked.get(cleanAddress(address));
+        if (asked?.address === address) asked.isNamed = true;
       }
+      for (const { near } of page.files)
+        for (const shown of page.stories) near.add(shown);
     },
     watch(event) {
       const name = `${event.kind} ${event.file}`;
@@ -63,30 +107,28 @@ export function createLoadedFiles(
       events.set(name, event);
     },
     report(extensions) {
-      const found = new Map<string, Set<string>>();
-      const unnamed = new Set<string>();
-      const near = new Map<string, Set<string>>();
-      for (const page of pages.values())
-        if (page.stories.size > 1)
-          for (const address of page.addresses)
-            for (const file of files.sourcesOf(address))
-              near.set(
-                file,
-                new Set([...(near.get(file) ?? []), ...page.stories]),
-              );
-      for (const [address, named] of stories)
+      forgetPages();
+      const found = new Map<
+        string,
+        { stories: Set<string>; near: Set<string>; isOpen: boolean }
+      >();
+      for (const { address, stories, near, asked } of loaded.values()) {
+        const isOpen = [...asked.values()].some(({ isNamed }) => !isNamed);
         // A sheet has the text of every sheet that it imports.
         for (const file of files.sourcesOf(address)) {
-          const known = found.get(file) ?? new Set();
-          for (const story of named) known.add(story);
-          found.set(file, known);
-          if (named.size === 0) unnamed.add(file);
+          const known = found.get(file);
+          found.set(file, {
+            stories: new Set([...(known?.stories ?? []), ...stories]),
+            near: new Set([...(known?.near ?? []), ...near]),
+            isOpen: isOpen || known?.isOpen === true,
+          });
         }
+      }
       return {
-        files: [...found].flatMap(([file, named]) => [
-          ...(named.size > 0 ? [nameStories(file, named, near.get(file))] : []),
+        files: [...found].flatMap(([file, { stories, near, isOpen }]) => [
+          ...(stories.size > 0 ? [nameStories(file, stories, near)] : []),
           // Another page can have asked for it, and has not said so yet.
-          ...(unnamed.has(file) ? [{ file, stories: null }] : []),
+          ...(isOpen ? [{ file, stories: null }] : []),
         ]),
         events: [...events.values()],
         extensions: [...extensions],
@@ -98,7 +140,7 @@ export function createLoadedFiles(
 function nameStories(
   file: string,
   named: ReadonlySet<string>,
-  near: Iterable<string> = [],
+  near: ReadonlySet<string>,
 ): PreviewReport["files"][number] {
   const nearStories = [...near].filter((story) => !named.has(story));
   return {

@@ -25,6 +25,8 @@ export interface PageLoads {
   /** The story that the page showed when the files came. */
   story: string;
   addresses: string[];
+  /** The page closes, and nobody will see it again. */
+  isGone: boolean;
 }
 
 export interface Edit {
