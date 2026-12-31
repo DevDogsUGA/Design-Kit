@@ -274,6 +274,30 @@ try {
       count,
       { timeout: 45_000 },
     );
+  /**
+   * Waits for the restart after a change to a file behind the item on the screen,
+   * and for the page to hear of it.
+   */
+  const restartAfter = async (change) => {
+    const readStorybook = async (response) => {
+      const isAnswer =
+        new URL(response.url()).pathname === "/_design-kit/storybook";
+      return isAnswer ? response.json().catch(() => null) : null;
+    };
+    const { run } = await (
+      await context.request.get(`${origin}/_design-kit/storybook`)
+    ).json();
+    const heard = page.waitForResponse(
+      async (response) => {
+        const now = await readStorybook(response);
+        return now !== null && !now.isStarting && now.run > run;
+      },
+      { timeout: 60_000 },
+    );
+    change();
+    await heard;
+    await page.waitForTimeout(300);
+  };
   const open = async (path, count) => {
     await page.goto(url + path);
     await settled(count);
@@ -1007,7 +1031,9 @@ try {
     `${edited} px, ${await lost.getAttribute("aria-label")}`,
   );
   await look("pin-lost");
-  writeFileSync(boardFile, board);
+  // A click during the restart would find no preview.
+  await restartAfter(() => writeFileSync(boardFile, board));
+  await settled();
   await page.waitForFunction(
     () => !document.querySelector(".pin.lost"),
     undefined,

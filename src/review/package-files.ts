@@ -40,7 +40,9 @@ export interface PackageFilesOptions {
 /** How long a walk works before it lets the server answer. */
 const TURN_MS = 15;
 /** Tools write these while a preview shows, and no preview loads them. */
-const CACHES = new Set([".cache", ".vite", ".vite-temp", ".vitest"]);
+const CACHES = new Set([
+  ...[".cache", ".vite", ".vite-temp", ".vitest", ".vitest-cache"],
+]);
 /** The notes of a package manager about its last run. */
 const NOTES =
   /^\.(modules\.yaml|package-lock\.json|yarn-state\.yml|yarn-integrity|pnpm-workspace-state.*)$/;

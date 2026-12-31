@@ -398,6 +398,7 @@ describe("a file on no list", () => {
     ["a generated file that no preview loads", "src/generated/new.ts"],
     ["a cache of Vite", "node_modules/.vite/deps/react.js"],
     ["a config that Vite reads", "node_modules/.vite-temp/vite.config.mjs"],
+    ["the cache of Vitest", "node_modules/.vitest-cache/_metadata.json"],
     ["a cache of a tool", "node_modules/.cache/storybook/a.json"],
     ["a cache of Vitest", "node_modules/.vitest/results.json"],
     ["the record of a package manager", "node_modules/.modules.yaml"],
