@@ -357,7 +357,7 @@ try {
     () => devtools.send("HeapProfiler.collectGarbage").catch(() => {}),
     10_000,
   ).unref();
-  previewErrors = watchPreviewErrors(page, origin);
+  previewErrors = await watchPreviewErrors(page, origin);
   page.on("console", (message) => {
     const { url } = message.location();
     // The next listener says more about a request that failed.
@@ -1874,7 +1874,11 @@ try {
         const waiting = await page
           .locator(".preview iframe.old, .frame .preview[data-loading]")
           .count();
-        const texts = waiting > 0 ? [] : await currentTexts();
+        const found = waiting > 0 ? [] : await currentTexts();
+        // The browser can still take away pages that the studio has replaced.
+        // They are not on the canvas, which has all its previews without them.
+        const onCanvas = found.filter((text) => text !== null);
+        const texts = onCanvas.length === perStory ? onCanvas : found;
         const run = Number(request.headers()["x-design-kit-run"]);
         const isSame = await areSame();
         shownAt.push({ source, run, waiting, texts, isSame });
@@ -1903,6 +1907,16 @@ try {
   const plainTexts = await settledTexts();
   isHeld = false;
   heldUpdates.forEach((release) => release());
+  // Each late update could ask for one more Storybook, also after the mark. A
+  // restart comes after a second without an edit, so this waits longer.
+  await page.waitForTimeout(3000);
+  await settled(perStory);
+  const { run: runAtEnd } = await readRun();
+  check(
+    "The late updates cause no second restart",
+    runAtEnd - runOfEdit <= 1,
+    `${runAtEnd - runOfEdit} restarts`,
+  );
   // The first ones came before the studio knew the edit, or before Storybook
   // started again. The server refused them.
   const tooSoon = shownAt.slice(0, -1);

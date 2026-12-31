@@ -183,7 +183,7 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  const previewErrors = watchPreviewErrors(page, origin);
+  const previewErrors = await watchPreviewErrors(page, origin);
   page.on("console", (message) => {
     if (message.type() === "error" && message.location().url.startsWith(origin))
       errors.push(message.text());

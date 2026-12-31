@@ -176,7 +176,7 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  const previewErrors = watchPreviewErrors(page, origin);
+  const previewErrors = await watchPreviewErrors(page, origin);
   page.on("response", async (response) => {
     if (response.status() < 400 || !response.url().startsWith(origin)) return;
     errors.push(`${response.status()} ${response.url()}`);
