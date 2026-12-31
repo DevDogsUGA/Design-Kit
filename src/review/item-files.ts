@@ -77,18 +77,9 @@ export interface Look {
   again: (changes: readonly FileChange[]) => Promise<ChangedFile | null>;
 }
 
-/** The files right before a start of Storybook. */
-export interface StartFiles {
-  /** The repository, or the app without one. */
-  root: string;
-  /** By absolute path, for each file that Git does not ignore, and more. */
-  stamps: ReadonlyMap<string, string>;
-  packages: PackageFiles;
-}
-
 export interface ItemFiles {
   /** Remembers every file. It has to end before Storybook starts. */
-  takeSnapshot: () => Promise<StartFiles>;
+  takeSnapshot: () => Promise<void>;
   /** The process starts now. */
   start: () => void;
   /** Replaces the report of before. */
@@ -645,9 +636,24 @@ export function createItemFiles({
     async function describe(id: string, since: number): Promise<Look> {
       // The page of the item can be the one that still loads such a file. Without
       // it on the list, the mark would stay when the file changes later.
+      const users = new Set([
+        ...Object.keys(sources[id]?.files ?? {}).map(pathOf),
+        ...othersOf(id),
+      ]);
+      const usesAny = [...users].some(canLoadAny);
       const asked = (loaded.open.get(id) ?? []).filter((file) => {
         const entry = report.asked?.find((other) => other.file === file);
-        return entry !== undefined && entry.at <= since;
+        if (entry !== undefined && entry.at <= since) return true;
+        // The page has loaded it for another item. It asks for no file twice, so
+        // it says nothing when this item uses the file too.
+        const near = report.files.filter((other) => other.file === file);
+        return (
+          near.some(({ nearStories }) => nearStories !== undefined) &&
+          (usesAny ||
+            near.some(({ importers }) =>
+              importers?.some((importer) => users.has(importer)),
+            ))
+        );
       });
       const mine = [
         ...new Set([
@@ -978,7 +984,6 @@ export function createItemFiles({
         given: new Set(),
         noted: new Map(),
       };
-      return { root, stamps, packages: next };
     },
     start() {
       if (snapshot) snapshot.startedAt = Date.now();

@@ -27,7 +27,6 @@ import { PREVIEW_FILES_PATH } from "./frame-messages";
 import { HttpError } from "./http-error";
 import { type ChangedFile, createItemFiles } from "./item-files";
 import { parseReport } from "./preview-report";
-import { createPreparedPackages } from "./prepared-packages";
 import { createPreviewRestarts } from "./preview-restarts";
 import { RUN_HEADER, type StudioProject } from "./project";
 import { parseSettingsRequest, readPreviews, readSettings } from "./settings";
@@ -92,11 +91,8 @@ export interface ReviewServer {
    * older preview says counts after this call.
    */
   restartStorybook: () => void;
-  /**
-   * Remembers every file behind the previews. Start Storybook right after it.
-   * The answer says whether Vite has to prepare the installed packages again.
-   */
-  beforeStart: () => Promise<{ forcePackages: boolean }>;
+  /** Remembers every file behind the previews. Start Storybook right after it. */
+  beforeStart: () => Promise<void>;
   /** Waits for a running approval, so its files are complete or restored. */
   close: () => Promise<void>;
 }
@@ -117,7 +113,6 @@ export async function startReviewServer(
         ...(options.runCommand && { run: options.runCommand }),
       })
     : null;
-  const packages = createPreparedPackages(options.appDir);
   const book = createReviewBook({
     appDir: options.appDir,
     config: options.config,
@@ -425,7 +420,6 @@ export async function startReviewServer(
     agentToken,
     book,
     setStorybook(next) {
-      packages.save();
       storybook.started(next);
       restarts?.started();
     },
@@ -434,10 +428,8 @@ export async function startReviewServer(
       storybook.restarting();
     },
     async beforeStart() {
-      if (!files) return { forcePackages: false };
-      const forcePackages = packages.mustPrepare(await files.takeSnapshot());
-      files.start();
-      return { forcePackages };
+      await files?.takeSnapshot();
+      files?.start();
     },
     close: async () => {
       restarts?.starting();

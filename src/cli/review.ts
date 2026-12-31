@@ -151,14 +151,14 @@ export async function runReview(
     const start = async (port?: number): Promise<Start> => {
       const looking = server.beforeStart();
       // Only the first walk can find the names outside the memory of the system.
-      const { forcePackages } = await (port === undefined
+      await (port === undefined
         ? sayWhenSlow(looking, (line) => console.error(line))
         : looking);
       let next: RunningStorybook;
       try {
         next = await startStorybook({
           ...{ appDir: options.cwd, program, studioOrigin: server.origin },
-          ...{ forcePackages, signal: stopping.signal },
+          signal: stopping.signal,
           ...(port !== undefined && { port }),
         });
       } catch (error) {

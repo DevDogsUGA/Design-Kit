@@ -647,7 +647,8 @@ describe("a look at the packages", () => {
 });
 
 describe("the saved list", () => {
-  const save = async () => (await (await read()).describe(FORM.id)).lists;
+  const save = async () =>
+    (await (await read()).describe(FORM.id, Date.now())).lists;
   const isCurrent = async (lists: Awaited<ReturnType<typeof save>>) => {
     await files.look();
     const now = await read();

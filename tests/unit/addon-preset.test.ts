@@ -31,7 +31,6 @@ import {
 import {
   isPageOrigin,
   REVIEW_ADDON,
-  REVIEW_FORCE_PACKAGES,
   REVIEW_PROCESS_VARIABLE,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
@@ -480,19 +479,16 @@ export function changeDetectionAdapter() {
     }
   });
 
-  it("lets Vite prepare the packages again only when the review server says so", async () => {
+  it("lets Vite prepare the packages again only in the Storybook of the studio", async () => {
     const begin = () =>
       resolveConfig(
         { ...viteFinal({ plugins: [] }), configFile: false, optimizeDeps: {} },
         "serve",
       );
-    vi.stubEnv(REVIEW_FORCE_PACKAGES, "1");
     // Another Storybook of the app never forces it.
     expect((await begin()).optimizeDeps.force).toBeFalsy();
     vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
     expect((await begin()).optimizeDeps.force).toBe(true);
-    vi.stubEnv(REVIEW_FORCE_PACKAGES, "0");
-    expect((await begin()).optimizeDeps.force).toBe(false);
   });
   it("leaves a package change to the review server", async () => {
     const appDir = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-dep-")));

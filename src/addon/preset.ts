@@ -1,8 +1,8 @@
 /**
  * `/storybook/preset`: a Storybook addon that adds the review script to every
- * preview of `design-kit review` and `design-kit bundle`. It uses only the hooks
- * of Storybook, and Storybook loads it only in Node. In any other Storybook, and
- * in story tests, it does nothing.
+ * preview of `design-kit review` and `design-kit bundle`. It uses the hooks of
+ * Storybook, and one of Vite to read its module graph. Storybook loads it only in
+ * Node. In any other Storybook, and in story tests, it does nothing.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -25,7 +25,6 @@ import {
   BUNDLE_ORIGIN_VARIABLE,
   isPageOrigin,
   OWN_ORIGIN,
-  REVIEW_FORCE_PACKAGES,
   REVIEW_ORIGIN_VARIABLE,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
@@ -122,8 +121,9 @@ export function experimental_serverChannel(own: Channel): Channel {
 }
 
 /**
- * The review server knows whether an installed package has changed. The builder
- * gives its module graph to nobody else than a plugin.
+ * Vite keeps a prepared copy of each package, and nothing says for sure which
+ * files are in it. So every Storybook of the studio prepares them again. The
+ * builder gives its module graph to nobody else than a plugin.
  */
 export function viteFinal(config: InlineConfig): InlineConfig {
   if (readUse().kind !== "review") return config;
@@ -131,9 +131,7 @@ export function viteFinal(config: InlineConfig): InlineConfig {
   return {
     ...config,
     plugins: [...(config.plugins ?? []), moduleGraph.plugin],
-    ...(process.env[REVIEW_FORCE_PACKAGES] === "1" && {
-      forceOptimizeDeps: true,
-    }),
+    forceOptimizeDeps: true,
   };
 }
 

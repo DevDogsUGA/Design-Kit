@@ -995,6 +995,34 @@ describe("a file of another item that a page has asked for (S3)", () => {
     expect((await has(book, "ui-button")).marks).toBe(false);
   });
 
+  it.each<[string, string, string[], boolean]>([
+    [
+      "has an import that Vite does not follow",
+      "export const load = (path) => import(path);\n",
+      [],
+      false,
+    ],
+    ["imports it, as Vite says", "", ["src/ui/button.tsx"], false],
+    ["does not use it", "", ["src/ui/other.tsx"], true],
+  ])(
+    "belongs to a mark when the page loaded it before for another item, and this one %s",
+    async (_, code, importers, stays) => {
+      write("src/ui/button.tsx", `${read("src/ui/button.tsx")}${code}`);
+      report.files.push({
+        ...{ file: at(TOOLTIP), stories: ["ui-tooltip--default"] },
+        nearStories: ["ui-button--default"],
+        importers: importers.map(at),
+      });
+      report.asked = [];
+      const book = await openStarted();
+      await finish(book, "ui-button");
+      expect(await has(book, "ui-button")).toEqual(BOTH);
+      append(TOOLTIP);
+      await start();
+      expect(await has(book, "ui-button")).toEqual(stays ? BOTH : NONE);
+    },
+  );
+
   it("does not hold up a click when a page asks after it", async () => {
     const book = await openStarted();
     const mark = await markOf(book, "ui-button");

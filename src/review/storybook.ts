@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { EDITS_PATH } from "./frame-messages";
 import {
   REVIEW_CACHE,
-  REVIEW_FORCE_PACKAGES,
   REVIEW_ORIGIN_VARIABLE,
   REVIEW_PROCESS_VARIABLE,
   REVIEW_TOKEN_HEADER,
@@ -49,7 +48,6 @@ export async function startStorybook({
   program,
   studioOrigin,
   port: given,
-  forcePackages = false,
   signal,
 }: {
   appDir: string;
@@ -57,8 +55,6 @@ export async function startStorybook({
   studioOrigin: string;
   /** The port of the Storybook before this one. */
   port?: number;
-  /** Vite prepares the installed packages again. */
-  forcePackages?: boolean;
   signal: AbortSignal;
 }): Promise<RunningStorybook> {
   const port = given ?? (await findFreePort());
@@ -77,7 +73,6 @@ export async function startStorybook({
       [REVIEW_TOKEN_VARIABLE]: token,
       // Storybook's own cache. The app's own Storybook can run at the same time.
       CACHE_DIR: join(appDir, REVIEW_CACHE),
-      [REVIEW_FORCE_PACKAGES]: forcePackages ? "1" : "0",
     },
     port,
     // An index with an error also answers. The studio shows that error.
