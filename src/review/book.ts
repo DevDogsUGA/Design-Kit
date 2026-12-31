@@ -95,7 +95,7 @@ import {
 import { followMoves, waitingComments } from "./moves";
 import { own } from "./values";
 
-const OLD_PREVIEW =
+export const OLD_PREVIEW =
   "Storybook started again, so the preview can show old code. Look at the new preview, then try again.";
 const NO_REPORT =
   "Storybook did not say which files the preview has loaded, so nothing was saved. Try again.";
@@ -835,6 +835,14 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       ? null
       : { ...fail(current, staleText(change)), isStale: true };
 
+  /** The preview of the click is gone, whatever else is true now. */
+  const refuseOld = (
+    current: Current,
+  ): Extract<ActionResult, { ok: false }> => ({
+    ...fail(current, OLD_PREVIEW),
+    isFromOldPreview: true,
+  });
+
   async function run(
     action: BookAction,
     actor: Actor,
@@ -873,6 +881,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     if (last === null && !current.isVerified)
       return answer(current, actor, blockedText(current) ?? UNVERIFIED);
     const needsPreview = dependsOnPreviews(action);
+    // A Storybook that ends gives no answer either.
+    if (needsPreview && !isSameRun()) return refuseOld(current);
     if (!asked.isAnswered) return fail(current, NO_REPORT);
     // The marks that stay after one is taken back need their lists too.
     const look =
@@ -888,6 +898,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       }
     }
     let error: string | null = null;
+    let isOld = false;
     const stored = await update(current, (saved, approvingElsewhere) => {
       // Another studio may have written since the state was read, or may have
       // begun an approval. No approval can begin during this function.
@@ -895,8 +906,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       const running = approving?.item ?? approvingElsewhere;
       error =
         running === null ? null : refuseDuringApproval(review, action, running);
-      if (error === null && needsPreview && !isSameRun()) error = OLD_PREVIEW;
-      if (error !== null) return saved;
+      isOld = error === null && needsPreview && !isSameRun();
+      if (error !== null || isOld) return saved;
       const { facts, reviewer } = current.snapshot;
       const named = nameActor(actor, reviewer);
       const now = Date.now();
@@ -916,7 +927,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return saved;
     });
     const next = await publish(current.snapshot, stored, current);
-    return answer(next, actor, error);
+    return isOld ? refuseOld(next) : answer(next, actor, error);
   }
 
   function refuseDuringApproval(
@@ -984,6 +995,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           if (!isSameRun()) return OLD_PREVIEW;
           const asking = askPreviews({ ...seen, type: "approve", item: id });
           const { isAnswered, at } = await asking;
+          if (!isSameRun()) return OLD_PREVIEW;
           if (!isAnswered) return NO_REPORT;
           look = await lookAt(current, id, at);
           stale = look?.change ?? null;
@@ -1223,6 +1235,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (found.source !== seen.source)
         return refused(current, changedText(item));
       // A file that changed can also be why a mark no longer counts.
+      if (!isSameRun()) return { result: refuseOld(current) };
       if (!asked.isAnswered) return refused(current, NO_REPORT);
       const look = await lookAt(current, id, asked.at);
       const stale = refuseStale(current, look?.change ?? null);
@@ -1242,7 +1255,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
             hasOtherPlan: true,
           },
         };
-      if (!isSameRun()) return refused(current, OLD_PREVIEW);
+      if (!isSameRun()) return { result: refuseOld(current) };
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
       tester.update([]);

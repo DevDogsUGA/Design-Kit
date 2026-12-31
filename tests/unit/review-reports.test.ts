@@ -320,6 +320,28 @@ describe("the queue of check results", () => {
     expect(page.failures).toEqual([null]);
     expect(await page.queue.flush()).toBeNull();
   });
+  it("says why, and repeats nothing, when a page gives no answer", async () => {
+    const page = start();
+    page.refuse("Storybook did not say which files the preview has loaded.");
+    await page.report([]);
+    await page.answer();
+    page.read();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(page.requests).toHaveLength(1);
+    expect(page.again).toEqual([]);
+    expect(page.failures).toEqual([
+      "Storybook did not say which files the preview has loaded.",
+    ]);
+  });
+  it("runs a check again when Storybook ended while the result waited", async () => {
+    const page = start();
+    await page.report([]);
+    page.restart(true);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(page.again).toEqual([phone]);
+    expect(page.failures.every((failure) => failure === null)).toBe(true);
+  });
   it("runs a check again when the command that held it up has ended", async () => {
     const page = start();
     page.refuse("Another command is changing the files.");

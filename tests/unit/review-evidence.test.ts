@@ -726,12 +726,13 @@ describe("while a walk of the packages takes long (S2)", () => {
             ? { type: "report-checks", item: "ui-button", results }
             : mark;
       let isSame = true;
+      // No page says anything, so the click asks again and again.
+      report = { ...EMPTY_REPORT };
       const walking = slowWalk(200);
       const clicked = ask(book, action, () => isSame);
       await walking;
       isAnswering = false;
       isSame = !isRestart;
-      // The page of the item has said nothing yet, so the click asks again.
       const refused = await clicked;
       expect(refused).toMatchObject({ ok: false });
       expect("isFromOldPreview" in refused).toBe(isRestart);

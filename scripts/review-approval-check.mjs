@@ -1134,10 +1134,21 @@ try {
   }
   const all = perStory * 7;
   await page.waitForTimeout(500);
-  const left = (await readState()).items["approval-sidebar"].variations
-    .filter(({ issues }) => issues === null)
-    .map(({ key }) => key);
-  check("A run leaves no variation unchecked", left.length === 0, left.join());
+  const leftOf = ({ items }) =>
+    items["approval-sidebar"].variations
+      .filter(({ issues }) => issues === null)
+      .map(({ key }) => key);
+  const left = leftOf(await readState());
+  const endedAt = Date.now() - 500;
+  if (left.length > 0)
+    await stateWith((state) => leftOf(state).length === 0).catch(() => {});
+  check(
+    "A run leaves no variation unchecked",
+    left.length === 0,
+    left.length > 0
+      ? `${left.join()} for ${Date.now() - endedAt} ms after the run`
+      : "",
+  );
   // The story tests run for each size and theme, one after the other.
   await panel
     .getByText(`${perStory * 3} failed`)

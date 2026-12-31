@@ -19,6 +19,8 @@ import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { readSettings } from "../../src/review/settings";
 import { REVIEW_PROPS_PATH } from "../../src/storybook/review-settings";
 
+/** The page of the button has not said what it loaded. */
+let isPageSilent = false;
 const index = {
   entries: {
     "ui-button--default": {
@@ -124,12 +126,14 @@ beforeAll(async () => {
       response.end(
         JSON.stringify({
           ...{ events: [], extensions: [] },
-          files: [
-            {
-              file: join(app, "src/ui/button.stories.tsx"),
-              stories: ["ui-button--default"],
-            },
-          ],
+          files: isPageSilent
+            ? []
+            : [
+                {
+                  file: join(app, "src/ui/button.stories.tsx"),
+                  stories: ["ui-button--default"],
+                },
+              ],
         }),
       );
     else response.end("not json");
@@ -682,7 +686,20 @@ describe("the review server", () => {
         issues: null,
       });
       expect(await send(mark, "2")).toMatchObject({ ok: true });
+
+      // Storybook ends while the click waits for the page. The page runs a check
+      // again only when the answer has no state.
+      isPageSilent = true;
+      const late = send(checks, "2");
+      await wait(300);
+      following.restartStorybook();
+      expect(await late).toEqual({
+        ok: false,
+        error: expect.stringMatching(/^Storybook started again/),
+        isFromOldPreview: true,
+      });
     } finally {
+      isPageSilent = false;
       await following.close();
     }
   });

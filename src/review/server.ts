@@ -12,8 +12,17 @@ import { formatDesignKitCommand } from "../core/paths";
 import type { RunCommand } from "../core/transaction";
 import { dependsOnPreviews, parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
-import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
-import { type OldPreviewResult, PRIVATE_FOLDER } from "./contract";
+import {
+  type AppFiles,
+  createReviewBook,
+  OLD_PREVIEW,
+  type ReviewBook,
+} from "./book";
+import {
+  type ActionResult,
+  type OldPreviewResult,
+  PRIVATE_FOLDER,
+} from "./contract";
 import { PREVIEW_FILES_PATH } from "./frame-messages";
 import { HttpError } from "./http-error";
 import { type ChangedFile, createItemFiles } from "./item-files";
@@ -290,23 +299,20 @@ export async function startReviewServer(
       const action = parseAction(body);
       if (!action.ok) throw new HttpError(400, action.error);
       const run = request.headersDistinct[RUN_HEADER]?.[0];
-      if (dependsOnPreviews(action.action) && !storybook.isCurrent(run)) {
-        // The page sends a check again when an answer has no state.
-        sendJson(response, 200, {
-          ok: false,
-          error:
-            "Storybook started again, so the preview can show old code. Look at the new preview, then try again.",
-          isFromOldPreview: true,
-        } satisfies OldPreviewResult);
-        return;
-      }
-      sendJson(
-        response,
-        200,
-        await book.act(action.action, { role: "reviewer" }, () =>
-          storybook.isCurrent(run),
-        ),
-      );
+      const isOld =
+        dependsOnPreviews(action.action) && !storybook.isCurrent(run);
+      const result = isOld
+        ? null
+        : await book.act(action.action, { role: "reviewer" }, () =>
+            storybook.isCurrent(run),
+          );
+      // The page runs a check again when an answer has no state. So Storybook
+      // can also end while the action waits.
+      const answer: ActionResult | OldPreviewResult =
+        result === null || (!result.ok && result.isFromOldPreview)
+          ? { ok: false, error: OLD_PREVIEW, isFromOldPreview: true }
+          : result;
+      sendJson(response, 200, answer);
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/project`) {
