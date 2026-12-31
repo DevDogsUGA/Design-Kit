@@ -86,34 +86,35 @@ export async function watchPreviewErrors(page, origin) {
       )
     );
   }
+  function describe({ at, error }) {
+    const line = error.stack?.split("\n").find((one) => /^\s*at /.test(one));
+    const [nearest] = startingAt
+      .map((time) => at - time)
+      .sort((a, b) => Math.abs(a) - Math.abs(b));
+    const facts = [
+      nearest === undefined
+        ? "no restart"
+        : `${Math.abs(nearest)} ms ${nearest < 0 ? "before" : "after"} a start of Storybook`,
+      ...notes
+        .filter(
+          (note) =>
+            note.message === error.message && Math.abs(note.at - at) < 100,
+        )
+        .map(
+          (note) =>
+            `${note.isPreview ? "a preview" : "the studio"} opened ${Math.round(at - note.openedAt)} ms before it`,
+        ),
+      ...lost
+        .filter((entry) => Math.abs(entry.at - at) < 100)
+        .map(({ why }) => `the list of stories was lost: ${why}`),
+    ];
+    return `${error.message} ${line?.trim() ?? "without a stack"} (${[...new Set(facts)].join(", ")})`;
+  }
   // The studio can hear of the restart after the error.
-  return () =>
-    errors
-      .filter((entry) => !isFromOldPreview(entry))
-      .map(({ at, error }) => {
-        const line = error.stack
-          ?.split("\n")
-          .find((one) => /^\s*at /.test(one));
-        const [nearest] = startingAt
-          .map((time) => at - time)
-          .sort((a, b) => Math.abs(a) - Math.abs(b));
-        const facts = [
-          nearest === undefined
-            ? "no restart"
-            : `${Math.abs(nearest)} ms ${nearest < 0 ? "before" : "after"} a start of Storybook`,
-          ...notes
-            .filter(
-              (note) =>
-                note.message === error.message && Math.abs(note.at - at) < 100,
-            )
-            .map(
-              (note) =>
-                `${note.isPreview ? "a preview" : "the studio"} opened ${Math.round(at - note.openedAt)} ms before it`,
-            ),
-          ...lost
-            .filter((entry) => Math.abs(entry.at - at) < 100)
-            .map(({ why }) => `the list of stories was lost: ${why}`),
-        ];
-        return `${error.message} ${line?.trim() ?? "without a stack"} (${[...new Set(facts)].join(", ")})`;
-      });
+  return () => {
+    const fine = errors.filter(isFromOldPreview);
+    for (const entry of fine)
+      console.log(`      An old preview had an error: ${describe(entry)}`);
+    return errors.filter((entry) => !fine.includes(entry)).map(describe);
+  };
 }
