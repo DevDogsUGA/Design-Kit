@@ -32,25 +32,37 @@ export async function watchPreviewErrors(page, origin) {
   const errors = [];
   /** When the studio heard that Storybook starts. */
   const startingAt = [];
-  /** When each frame opened the document that it has now. */
-  const openedAt = new Map();
   /** What the frames say about their errors. An event of the page has no frame. */
   const notes = [];
-  page.on("framenavigated", (frame) => openedAt.set(frame, Date.now()));
-  await page.exposeBinding(BINDING, ({ frame }, message) => {
+  /** Why the last requests for the list of stories failed. */
+  const lost = [];
+  await page.exposeBinding(BINDING, ({ frame }, message, openedAt) => {
     notes.push({
-      ...{ message, at: Date.now(), openedAt: openedAt.get(frame) },
+      ...{ message, at: Date.now(), openedAt },
       isPreview: frame !== page.mainFrame(),
     });
   });
-  /* global window */
+  page.on("requestfailed", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/index.json"))
+      lost.push({ at: Date.now(), why: request.failure()?.errorText });
+  });
+  /* global performance, window */
   await page.addInitScript((name) => {
+    // Storybook changes the address of a page that is open, so only the document
+    // itself knows when it opened.
     const note = (error) =>
-      window[name]?.(String(error?.message ?? error)).catch(() => {});
+      window[name]?.(
+        String(error?.message ?? error),
+        performance.timeOrigin,
+      ).catch(() => {});
     window.addEventListener("error", ({ error }) => note(error));
     window.addEventListener("unhandledrejection", ({ reason }) => note(reason));
   }, BINDING);
-  page.on("pageerror", (error) => errors.push({ at: Date.now(), error }));
+  page.on("pageerror", (error) => {
+    errors.push({ at: Date.now(), error });
+    // Its place between the steps of the check says what happened then.
+    console.log(`      A page has an error: ${error.message}`);
+  });
   page.on("response", async (response) => {
     const { origin: from, pathname } = new URL(response.url());
     if (from !== origin || pathname !== "/_design-kit/storybook") return;
@@ -79,12 +91,29 @@ export async function watchPreviewErrors(page, origin) {
     errors
       .filter((entry) => !isFromOldPreview(entry))
       .map(({ at, error }) => {
-        const nearest = Math.min(
-          ...startingAt.map((time) => Math.abs(time - at)),
-        );
         const line = error.stack
           ?.split("\n")
           .find((one) => /^\s*at /.test(one));
-        return `${error.message} ${line?.trim() ?? "without a stack"} (${nearest === Infinity ? "no restart" : `${nearest} ms from a restart`})`;
+        const [nearest] = startingAt
+          .map((time) => at - time)
+          .sort((a, b) => Math.abs(a) - Math.abs(b));
+        const facts = [
+          nearest === undefined
+            ? "no restart"
+            : `${Math.abs(nearest)} ms ${nearest < 0 ? "before" : "after"} a start of Storybook`,
+          ...notes
+            .filter(
+              (note) =>
+                note.message === error.message && Math.abs(note.at - at) < 100,
+            )
+            .map(
+              (note) =>
+                `${note.isPreview ? "a preview" : "the studio"} opened ${Math.round(at - note.openedAt)} ms before it`,
+            ),
+          ...lost
+            .filter((entry) => Math.abs(entry.at - at) < 100)
+            .map(({ why }) => `the list of stories was lost: ${why}`),
+        ];
+        return `${error.message} ${line?.trim() ?? "without a stack"} (${[...new Set(facts)].join(", ")})`;
       });
 }

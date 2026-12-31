@@ -5,12 +5,17 @@ const SCRIPT = new URL("../../scripts/preview-errors.mjs", import.meta.url);
 const ORIGIN = "http://127.0.0.1:4173";
 const LOST = "Failed to fetch dynamically imported module: /src/card.tsx";
 
-type Note = (source: { frame: object }, message: string) => void;
+type Note = (
+  source: { frame: object },
+  message: string,
+  openedAt: number,
+) => void;
 
 /** As the page of Playwright, as far as the browser checks use it. */
 class Page extends EventEmitter {
   readonly studio = {};
   note: Note = () => {};
+  readonly openedAt = new Map<object, number>();
   mainFrame = () => this.studio;
   exposeBinding(_: string, note: Note) {
     this.note = note;
@@ -18,12 +23,12 @@ class Page extends EventEmitter {
   }
   addInitScript = () => Promise.resolve();
   open(frame: object) {
-    this.emit("framenavigated", frame);
+    this.openedAt.set(frame, Date.now());
     return frame;
   }
   /** Chromium tells both, one after the other. */
   fail(frame: object, message: string) {
-    this.note({ frame }, message);
+    this.note({ frame }, message, this.openedAt.get(frame) ?? 0);
     this.emit("pageerror", new Error(message));
   }
   async restart() {
@@ -39,6 +44,7 @@ let page: Page;
 let errors: () => unknown;
 beforeEach(async () => {
   vi.useFakeTimers();
+  vi.spyOn(console, "log").mockImplementation(() => {});
   page = new Page();
   const script: unknown = await import(SCRIPT.href);
   if (
@@ -52,13 +58,26 @@ beforeEach(async () => {
   errors = () => (typeof found === "function" ? found() : null);
   page.open(page.studio);
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 it("forgives the preview that lost its Storybook", async () => {
   const old = page.open({});
   await vi.advanceTimersByTimeAsync(5000);
   page.fail(old, LOST);
   await page.restart();
+  expect(errors()).toEqual([]);
+});
+
+// Storybook does that, and the browser says that the frame navigated.
+it("forgives an old preview that changes its own address late (SF1)", async () => {
+  const old = page.open({});
+  await vi.advanceTimersByTimeAsync(100);
+  await page.restart();
+  page.emit("framenavigated", old);
+  page.fail(old, LOST);
   expect(errors()).toEqual([]);
 });
 
