@@ -18,7 +18,14 @@ import type { DesignKitConfig } from "../core/config";
 import { toPosixPath } from "../core/stories";
 import { type RunCommand, runCommand } from "../core/transaction";
 import { type FileChange, hashSource } from "./approval-file";
-import { type FileList, PACKAGES_PATH, sortByPath } from "./file-list";
+import {
+  type FileList,
+  hashOfNames,
+  PACKAGES_PATH,
+  RIVAL_NAMES,
+  SETTING_NAMES,
+  sortByPath,
+} from "./file-list";
 import type { ReviewItem } from "./items";
 import {
   changedFolders,
@@ -27,6 +34,7 @@ import {
 } from "./package-files";
 import { listPublicFilesOnDisk } from "./public-folders";
 import { findRepository } from "./repository";
+import { isManagerFile } from "./source-files";
 import type { ItemSources, ShownSourceReader, ShownSources } from "./sources";
 import { EMPTY_REPORT, type PreviewReport } from "./preview-report";
 import { canTakeOver, listExtensions } from "./takeover";
@@ -197,9 +205,14 @@ export function createItemFiles({
     }
   }
 
+  /** The settings above and in the app, and what `.storybook` has for previews. */
   function listSettings(): string[] {
-    const found = new Set(
-      foldersAbove().flatMap((folder) =>
+    const storybook = join(appDir, ".storybook");
+    const found = new Set([
+      ...listStorybook(appDir).filter(
+        (file) => !isManagerFile(storybook, file),
+      ),
+      ...foldersAbove().flatMap((folder) =>
         entriesIn(folder)
           .filter(
             ({ name }) =>
@@ -209,7 +222,7 @@ export function createItemFiles({
           )
           .map(({ name }) => join(folder, name)),
       ),
-    );
+    ]);
     // A set also visits what the loop adds.
     for (const file of found)
       if (/config(\..+)?\.json$/.test(basename(file)))
@@ -350,7 +363,13 @@ export function createItemFiles({
     config: DesignKitConfig,
   ): Promise<ItemLists> {
     const settings = listSettings();
-    const publicFiles = listPublicFilesOnDisk(appDir);
+    const { files: publicFiles, rivals } = listPublicFilesOnDisk(appDir);
+    const namesOf = (all: readonly string[]) =>
+      hashOfNames(all.filter((file) => stampOf(file) !== null).map(keyOf));
+    const names: FileList = {
+      [SETTING_NAMES]: namesOf(settings),
+      [RIVAL_NAMES]: namesOf(rivals),
+    };
     const shown = await reader.readShown(
       items,
       settings.filter((file) => CONFIG_SCRIPT.test(basename(file))),
@@ -550,6 +569,7 @@ export function createItemFiles({
         ]),
         lists: [
           ...lists,
+          names,
           ...(packagesThen === null
             ? []
             : [{ [PACKAGES_PATH]: packagesThen.hash }]),
@@ -559,7 +579,10 @@ export function createItemFiles({
             changes.flatMap(({ from, to }) => [pathOf(from), pathOf(to)]),
           );
           const isOther = (file: string) => !written.has(file);
-          const joined = [...listSettings(), ...listPublicFilesOnDisk(appDir)];
+          const joined = [
+            ...listSettings(),
+            ...listPublicFilesOnDisk(appDir).files,
+          ];
           const folders =
             packagesThen && packages
               ? changedFolders(packagesThen, packages)
@@ -608,6 +631,11 @@ export function createItemFiles({
         for (const [key, hash] of Object.entries(list)) {
           if (key === PACKAGES_PATH) {
             if (packages?.hash !== hash) return false;
+            continue;
+          }
+          const named = names[key];
+          if (named !== undefined) {
+            if (named !== hash) return false;
             continue;
           }
           if (shown.shared[key] === hash) continue;
@@ -723,7 +751,7 @@ export function createItemFiles({
     async takeSnapshot() {
       // The files come before the walk, which can take seconds.
       const settings = listSettings();
-      const publicFiles = listPublicFilesOnDisk(appDir);
+      const { files: publicFiles } = listPublicFilesOnDisk(appDir);
       const files = await listKnown();
       const stamps = new Map<string, string>();
       let turn = performance.now();

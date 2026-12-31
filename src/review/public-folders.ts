@@ -68,35 +68,53 @@ export function listPublicFiles(
   return byAddress;
 }
 
-/**
- * The same files as they are on the disk now, with their real folders. Nobody
- * asks for their addresses.
- */
-export function listPublicFilesOnDisk(appDir: string): string[] {
+export interface PublicFilesOnDisk {
+  files: string[];
+  /** The files with an address that another file has too. */
+  rivals: string[];
+}
+
+/** The same files as they are on the disk now, with their real folders. */
+export function listPublicFilesOnDisk(appDir: string): PublicFilesOnDisk {
   const configs = [appDir, join(appDir, ".storybook")].flatMap((folder) =>
     namesIn(folder).map((name) => join(folder, name)),
   );
   const found = new Set<string>();
-  const seen = new Set<string>();
-  const queue = [
-    join(appDir, "public"),
+  const byAddress = new Map<string, Set<string>>();
+  const starts = [
+    { folder: join(appDir, "public"), prefix: "" },
     ...foldersInConfigs(
       { list: () => configs, readText: (file) => readFileSync(file, "utf8") },
       appDir,
-    ).map(({ folder }) => folder),
-  ].filter((folder) => !isInside(folder, join(appDir, "src")));
-  for (let folder = queue.pop(); folder !== undefined; folder = queue.pop()) {
-    if (!isFolder(folder)) continue;
-    const real = realpathSync.native(folder);
-    if (seen.has(real)) continue;
-    seen.add(real);
-    for (const name of namesIn(real)) {
-      const path = join(real, name);
-      if (isFolder(path)) queue.push(path);
-      else found.add(path);
+    ),
+  ].filter(({ folder }) => !isInside(folder, join(appDir, "src")));
+  for (const start of starts) {
+    // A link can lead back to a folder above it.
+    const seen = new Set<string>();
+    const queue = [start];
+    for (let next = queue.pop(); next; next = queue.pop()) {
+      const { folder, prefix } = next;
+      if (!isFolder(folder)) continue;
+      const real = realpathSync.native(folder);
+      if (seen.has(real)) continue;
+      seen.add(real);
+      for (const name of namesIn(real)) {
+        const path = join(real, name);
+        const address = prefix + name;
+        if (isFolder(path)) queue.push({ folder: path, prefix: `${address}/` });
+        else {
+          found.add(path);
+          const others = byAddress.get(address) ?? new Set();
+          byAddress.set(address, others.add(path));
+        }
+      }
     }
   }
-  return [...found].sort();
+  const rivals = [...byAddress.values()].filter(({ size }) => size > 1);
+  return {
+    files: [...found].sort(),
+    rivals: [...new Set(rivals.flatMap((files) => [...files]))],
+  };
 }
 
 const isFolder = (path: string): boolean =>

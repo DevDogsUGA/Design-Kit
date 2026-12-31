@@ -285,6 +285,9 @@ const EMBEDDED_FILE =
  * toolbar there can change a story, and only in that page. No review shows it.
  */
 const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
+/** `folder` is the `.storybook` of the app. */
+export const isManagerFile = (folder: string, file: string): boolean =>
+  isInside(folder, file) && NO_PREVIEW_FILE.test(file.slice(folder.length + 1));
 
 export function createSourceFiles(
   {
@@ -365,8 +368,7 @@ export function createSourceFiles(
   }
 
   const isForNoPreview = (file: string): boolean =>
-    isInside(storybookFolder, file) &&
-    NO_PREVIEW_FILE.test(file.slice(storybookFolder.length + 1));
+    isManagerFile(storybookFolder, file);
   /** An approval covers nothing in `.storybook`, so this is only for a commit. */
   const isBesidePreviews = (file: string): boolean =>
     commit !== undefined && isForNoPreview(file);

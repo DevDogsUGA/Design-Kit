@@ -522,6 +522,24 @@ describe("a saved mark", () => {
     expect(await has(book, "components-form")).toEqual(NONE);
   });
 
+  it.each([
+    ".env.local",
+    "postcss.config.mjs",
+    "vite.config.ts",
+    ".storybook/preview-head.html",
+  ])("goes when %s is new, also after a restart (F4)", async (path) => {
+    const book = await openStarted();
+    await finish(book, "ui-button");
+    write(path, "");
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    await start();
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    const approve = { type: "approve" as const, item: "ui-button" };
+    expect(await ask(book, approve)).toMatchObject({ ok: false });
+    await finish(book, "ui-button");
+    expect(await has(book, "ui-button")).toEqual(BOTH);
+  });
+
   it("goes when a package changed while no review ran (E2)", async () => {
     const book = await openStarted();
     await finish(book, "components-form");

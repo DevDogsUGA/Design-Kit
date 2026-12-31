@@ -547,6 +547,7 @@ describe("the saved list", () => {
   it.each([
     "src/ui/tooltip.css",
     ".storybook/decorators.ts",
+    ".storybook/preview-head.html",
     "src/tokens.css",
     "static/logo.svg",
     "package.json",
@@ -555,6 +556,39 @@ describe("the saved list", () => {
     const lists = await save();
     append(path);
     expect(await isCurrent(lists)).toBe(false);
+  });
+
+  it.each([
+    ["a file with variables", ".env"],
+    ["a config of PostCSS", "postcss.config.mjs"],
+    ["a second config of TypeScript", "tsconfig.app.json"],
+    ["a setting above the app", "../../.browserslistrc"],
+    ["the HTML after the preview", ".storybook/preview-body.html"],
+    ["another file of Storybook", ".storybook/theme/colors.ts"],
+    ["a public file that takes the address of another one", "public/icon.svg"],
+  ])("is another one after a new file: %s (F4)", async (_, path) => {
+    const lists = await save();
+    write(path, "");
+    expect(await isCurrent(lists)).toBe(false);
+    rmSync(at(path));
+    expect(await isCurrent(lists)).toBe(true);
+  });
+
+  it.each([
+    ["a public file", "public/new.svg"],
+    ["a public file with a known name in another folder", "public/a/icon.svg"],
+    ["the manager of Storybook", ".storybook/manager.tsx"],
+    ["the HTML of the manager", ".storybook/manager-head.html"],
+    ["the record of Storybook", ".storybook/storybook.lock"],
+    ["a story", "src/ui/new.stories.tsx"],
+    ["a component", "src/ui/new.tsx"],
+    ["a script", "src/lib/new.ts"],
+    ["a test", "src/ui/form.test.tsx"],
+    ["a sheet", "src/new.css"],
+  ])("stays after a new file: %s (F4)", async (_, path) => {
+    const lists = await save();
+    write(path, "");
+    expect(await isCurrent(lists)).toBe(true);
   });
 
   it("stays after an edit and its undo, a new file, and another loaded file", async () => {
