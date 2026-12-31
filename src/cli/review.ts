@@ -37,6 +37,8 @@ import { canLock, withFilesLock } from "./recover";
 
 const DEFAULT_PORT = 4400;
 const ADDON_TIMEOUT_MS = 60_000;
+/** A walk of the installed packages that takes longer gets a line. */
+const SLOW_MS = 2000;
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export interface ReviewOptions extends SharedCliOptions {
@@ -147,7 +149,11 @@ export async function runReview(
     else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
     const start = async (port?: number): Promise<Start> => {
-      const { forcePackages } = await server.beforeStart();
+      const looking = server.beforeStart();
+      // Only the first walk can find the names outside the memory of the system.
+      const { forcePackages } = await (port === undefined
+        ? sayWhenSlow(looking, (line) => console.error(line))
+        : looking);
       let next: RunningStorybook;
       try {
         next = await startStorybook({
@@ -249,6 +255,25 @@ export async function runReview(
       webhook?.close(),
     ]);
     for (const name of STOP_SIGNALS) process.off(name, stop);
+  }
+}
+
+/** With a cold cache, the walk of a large repository can take a minute. */
+export async function sayWhenSlow<T>(
+  walk: Promise<T>,
+  say: (line: string) => void,
+): Promise<T> {
+  const timer = setTimeout(
+    () =>
+      say(
+        "Reading the names and times of all files in node_modules, to notice a change later. The next start is faster.",
+      ),
+    SLOW_MS,
+  );
+  try {
+    return await walk;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
