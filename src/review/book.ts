@@ -569,7 +569,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         await sleep(REPORT_POLL_MS);
       }
     }
-    const [isAnswered] = await Promise.all([waitForReport(), files.look()]);
+    const isAnswered = await waitForReport();
+    // A page can show a package from before a change that came before its answer.
+    if (isAnswered) await files.look();
     return { isAnswered, at };
   }
 

@@ -626,9 +626,9 @@ export function createItemFiles({
         lists: [
           ...lists,
           names,
-          ...(packagesThen === null
-            ? []
-            : [{ [PACKAGES_PATH]: packagesThen.hash }]),
+          // The previews have these packages. A package can change after the last
+          // walk, and then the next one finds another hash.
+          { [PACKAGES_PATH]: from.packages.hash },
         ].filter((list) => Object.keys(list).length > 0),
         async again(changes) {
           const written = new Set(

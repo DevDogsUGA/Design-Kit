@@ -73,6 +73,8 @@ let duringChecks: () => unknown;
 let afterRead: () => unknown;
 /** Runs once, at the end of a walk of the packages, which waits for it. */
 let afterWalk: () => unknown;
+/** Runs once, before the pages answer. The answer waits for it. */
+let beforeAnswer: () => unknown;
 
 const at = (path: string) => join(app, path);
 function write(path: string, text: string | object): void {
@@ -180,9 +182,12 @@ function open({ isFollowing = true } = {}): ReviewBook {
             return lists;
           },
         },
-        refresh: () => {
+        async refresh() {
+          const change = beforeAnswer;
+          beforeAnswer = () => {};
+          await change();
           if (isAnswering) followed.report(report);
-          return Promise.resolve(isAnswering);
+          return isAnswering;
         },
         reportMs: 300,
       },
@@ -256,7 +261,8 @@ beforeEach(async () => {
   stories = [];
   books = [];
   isAnswering = true;
-  beforeMove = duringChecks = afterRead = afterWalk = () => {};
+  beforeMove = duringChecks = afterRead = () => {};
+  afterWalk = beforeAnswer = () => {};
   write("../../.gitignore", "node_modules\ndist\ngenerated\n.design-kit\n");
   write("../../package.json", { workspaces: ["apps/*", "packages/*"] });
   write("design-kit.json", config);
@@ -445,6 +451,55 @@ describe("a mark and a check after an edit", () => {
       expect(await has(book, "ui-button")).toEqual(NONE);
     },
   );
+
+  it("refuses a mark when a package changes before the pages answer (B2)", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    beforeAnswer = async () => {
+      // A walk that began with the click has ended by now.
+      await sleep(200);
+      append("node_modules/react/index.js");
+    };
+    const refused = await ask(book, mark);
+    expect(refused).toMatchObject({ ok: false, isStale: true });
+    expect(!refused.ok && refused.error).toContain("node_modules/react");
+    expect(await has(book, "ui-button")).toEqual(NONE);
+  });
+
+  it.each([
+    ["the next walk", () => itemFiles.look()],
+    ["a restart", start],
+  ])(
+    "drops a mark for a package that changed after the walk at %s (B2)",
+    async (_, walk) => {
+      const book = await openStarted();
+      await finish(book, "ui-button");
+      const mark = await markOf(book, "ui-button");
+      await act(book, { ...mark, isApproved: false });
+      afterWalk = () => append("node_modules/react/index.js");
+      await act(book, mark);
+      expect(await has(book, "ui-button")).toEqual(BOTH);
+      await walk();
+      expect(await has(book, "ui-button")).toEqual(NONE);
+    },
+  );
+
+  it("approves nothing with a mark for a package that changed after the walk (B2)", async () => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    const mark = await markOf(book, "draft-chip");
+    await act(book, { ...mark, isApproved: false });
+    afterWalk = () => append("node_modules/react/index.js");
+    await act(book, mark);
+    const approve = { type: "approve" as const, item: "draft-chip" };
+    const refused = await ask(book, approve);
+    expect(refused).toMatchObject({ ok: false, isStale: true });
+    expect(!refused.ok && refused.error).toContain("node_modules/react");
+    expect(existsSync(at("src/draft/chip.tsx"))).toBe(true);
+    await start();
+    expect(await ask(book, approve)).toMatchObject({ ok: false });
+    expect(existsSync(at("src/draft/chip.tsx"))).toBe(true);
+  });
 
   it("refuses a check too, and takes one back at any time", async () => {
     const book = await openStarted();
@@ -729,9 +784,12 @@ describe("while a walk of the packages takes long (S2)", () => {
       let isSame = true;
       // No page says anything, so the click asks again and again.
       report = { ...EMPTY_REPORT };
-      const walking = slowWalk(200);
+      // The walk comes after the last answer.
+      const waiting = isRestart
+        ? slowWalk(200)
+        : new Promise<void>((resolve) => (beforeAnswer = resolve));
       const clicked = ask(book, action, () => isSame);
-      await walking;
+      await waiting;
       isAnswering = false;
       isSame = !isRestart;
       const refused = await clicked;
