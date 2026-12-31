@@ -1772,9 +1772,11 @@ try {
 
   // Vite's hot updates come late, and the reviewer presses A all the time.
   /**
-   * The texts on the canvas, without one for a preview that a restart takes away
-   * meanwhile. Pages that nobody sees run the refused checks again.
+   * The texts on the canvas. A page on its way out has a name instead: the picture
+   * that stays until the new page has rendered, or a page that the browser removes
+   * during the read. Pages that nobody sees run the refused checks again.
    */
+  const leaving = ["(an old page)", "(a removed page)"];
   const currentTexts = async () => {
     const texts = await Promise.all(
       page
@@ -1787,10 +1789,12 @@ try {
               node.closest(".checkFrames") ? "hidden" : node.inert && "old",
             );
             if (place === "hidden") return undefined;
-            return place ? null : frame.locator("#storybook-root").innerText();
+            return place
+              ? leaving[0]
+              : frame.locator("#storybook-root").innerText();
           };
           return read().catch((error) => {
-            if (frame.isDetached()) return null;
+            if (frame.isDetached()) return leaving[1];
             throw error;
           });
         }),
@@ -1802,7 +1806,8 @@ try {
     for (let tries = 1; ; tries += 1) {
       await settled(perStory);
       const texts = await currentTexts();
-      if (!texts.includes(null) || tries === 10) return texts;
+      const isDone = !texts.some((text) => leaving.includes(text));
+      if (isDone || tries === 10) return texts;
       await page.waitForTimeout(300);
     }
   };
@@ -1877,11 +1882,12 @@ try {
         const found = waiting > 0 ? [] : await currentTexts();
         // The browser can still take away pages that the studio has replaced.
         // They are not on the canvas, which has all its previews without them.
-        const onCanvas = found.filter((text) => text !== null);
+        const gone = found.filter((text) => leaving.includes(text));
+        const onCanvas = found.filter((text) => !leaving.includes(text));
         const texts = onCanvas.length === perStory ? onCanvas : found;
         const run = Number(request.headers()["x-design-kit-run"]);
         const isSame = await areSame();
-        shownAt.push({ source, run, waiting, texts, isSame });
+        shownAt.push({ source, run, waiting, texts, gone, isSame });
       }
     }
     await route.continue();
@@ -1915,7 +1921,7 @@ try {
   check(
     "The late updates cause no second restart",
     runAtEnd - runOfEdit <= 1,
-    `${runAtEnd - runOfEdit} restarts`,
+    `${runAtEnd - runOfEdit} restarts, leaving at each mark: ${shownAt.map(({ gone }) => gone.join(" ") || "none").join(", ")}`,
   );
   // The first ones came before the studio knew the edit, or before Storybook
   // started again. The server refused them.

@@ -124,7 +124,7 @@ const LESS = /\.(less|vue|svelte|astro)$/i;
 /** Scripts and documents. A sheet has no use for their bytes. */
 const NOT_INLINED = /\.([cm]?[jt]sx?|vue|svelte|astro|mdx?|txt|html?)$/i;
 /** Files that no build of the app can lead an import to. */
-const IGNORED_FOLDERS = new Set(["node_modules", ".git", ".design-kit"]);
+const IGNORED_FOLDERS = new Set(["node_modules", ".git"]);
 
 interface Snapshot {
   /** When the process of Storybook started. Null before that. */
@@ -201,8 +201,9 @@ export function createItemFiles({
       for (const entry of entriesIn(folder)) {
         if (IGNORED_FOLDERS.has(entry.name)) continue;
         const path = join(folder, entry.name);
+        if (changesNoPreview(root, path)) continue;
         if (entry.isDirectory()) queue.push(path);
-        else if (!changesNoPreview(root, path)) found.add(path);
+        else found.add(path);
       }
     return found;
   }
@@ -447,12 +448,17 @@ export function createItemFiles({
     const from = findSnapshot();
     const loaded = readLoaded(items, sources, shown, from.given);
     const shared = await splitByValue(shown.shared);
-    /** What `data-uri()` can read. Nobody knows which of them it is. */
-    const inlined = [...(known ?? from.known)].filter(
-      (file) => !NOT_INLINED.test(file),
-    );
-    const inlinedNames: FileList = {
-      [INLINED_NAMES]: hashOfNames(inlined.map(keyOf)),
+    /**
+     * What `data-uri()` can read. Nobody knows which of them it is. Most apps have
+     * no such sheet, and then nobody asks for this.
+     */
+    let inlined: { files: string[]; names: string } | null = null;
+    const readInlined = () => {
+      if (inlined) return inlined;
+      const files = [...(known ?? from.known)].filter(
+        (file) => !NOT_INLINED.test(file),
+      );
+      return (inlined = { files, names: hashOfNames(files.map(keyOf)) });
     };
     const isSharedInlining = Object.keys(shown.shared)
       .map(pathOf)
@@ -593,7 +599,7 @@ export function createItemFiles({
     const namedOf = (id: string): string[] => [
       ...Object.keys(shown.items[id]?.styles ?? {}).map(pathOf),
       ...(loaded.files.get(id) ?? []),
-      ...(inlines(id) ? inlined : []),
+      ...(inlines(id) ? readInlined().files : []),
     ];
     const othersOf = (id: string): string[] => [
       ...namedOf(id),
@@ -715,7 +721,7 @@ export function createItemFiles({
         lists: [
           ...lists,
           names,
-          inlines(id) ? inlinedNames : {},
+          inlines(id) ? { [INLINED_NAMES]: readInlined().names } : {},
           // The previews have these packages. A package can change after the last
           // walk, and then the next one finds another hash.
           { [PACKAGES_PATH]: from.packages.hash },
@@ -779,7 +785,8 @@ export function createItemFiles({
             if (packages?.hash !== hash) return false;
             continue;
           }
-          const named = names[key] ?? inlinedNames[key];
+          const named =
+            key === INLINED_NAMES ? readInlined().names : names[key];
           if (named !== undefined) {
             if (named !== hash) return false;
             continue;

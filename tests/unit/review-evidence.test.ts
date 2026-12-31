@@ -71,6 +71,8 @@ let beforeMove: () => unknown;
 let duringChecks: () => unknown;
 /** Runs once, right after the server has looked at the files. */
 let afterRead: () => unknown;
+/** Runs once, after the pages have answered and before the walk begins. */
+let beforeWalk: () => unknown;
 /** Runs once, at the end of a walk of the packages, which waits for it. */
 let afterWalk: () => unknown;
 /** The items that the server wants another Storybook for. */
@@ -170,6 +172,9 @@ function open({ isFollowing = true } = {}): ReviewBook {
         files: {
           ...followed,
           async look() {
+            const edit = beforeWalk;
+            beforeWalk = () => {};
+            await edit();
             const found = await followed.look();
             const change = afterWalk;
             afterWalk = () => {};
@@ -266,7 +271,7 @@ beforeEach(async () => {
   restarts = [];
   isAnswering = true;
   beforeMove = duringChecks = afterRead = () => {};
-  afterWalk = beforeAnswer = () => {};
+  beforeWalk = afterWalk = beforeAnswer = () => {};
   write("../../.gitignore", "node_modules\ndist\ngenerated\n.design-kit\n");
   write("../../package.json", { workspaces: ["apps/*", "packages/*"] });
   write("design-kit.json", config);
@@ -462,6 +467,21 @@ describe("a mark and a check after an edit", () => {
     beforeAnswer = async () => {
       // A walk that began with the click has ended by now.
       await sleep(200);
+      append("node_modules/react/index.js");
+    };
+    const refused = await ask(book, mark);
+    expect(refused).toMatchObject({ ok: false, isStale: true });
+    expect(!refused.ok && refused.error).toContain("node_modules/react");
+    expect(await has(book, "ui-button")).toEqual(NONE);
+  });
+
+  it("refuses a mark when a package changes between the answer and the walk (B2)", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    let hasAnswered = false;
+    beforeAnswer = () => (hasAnswered = true);
+    beforeWalk = () => {
+      expect(hasAnswered).toBe(true);
       append("node_modules/react/index.js");
     };
     const refused = await ask(book, mark);
