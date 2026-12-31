@@ -294,7 +294,7 @@ try {
       },
       { timeout: 60_000 },
     );
-    change();
+    await change();
     await heard;
     await page.waitForTimeout(300);
   };
