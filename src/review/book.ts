@@ -336,6 +336,23 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     queue = result.catch(() => {});
     return result;
   }
+  let arrivals: Promise<unknown> = Promise.resolve();
+  /**
+   * Waits for the previews before the job is in the queue, so other requests
+   * get their answer. A later action still waits for every earlier one.
+   */
+  function enqueueAfter<T>(
+    asking: Promise<Asked>,
+    job: (asked: Asked) => Promise<T>,
+  ): Promise<T> {
+    const entered = arrivals.then(async () => {
+      const asked = await asking;
+      // Inside an object, because this must not wait for the end of the job.
+      return { result: enqueue(() => job(asked)) };
+    });
+    arrivals = entered.catch(() => {});
+    return entered.then(({ result }) => result);
+  }
   let reading: Promise<Current> | null = null;
   /** Requests that arrive together share one answer. */
   function readCurrent(): Promise<Current> {
@@ -826,26 +843,27 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     const refusal = refuseActor(actor, action);
     if (refusal !== null) return answer(await readCurrent(), actor, refusal);
     // Another action can wait before this one, and shares the look.
-    const asked = askPreviews(action);
-    // The queue asks for the answer later.
-    asked.catch(() => {});
+    const asking = askPreviews(action);
+    // An earlier action can wait longer than this look takes to fail.
+    asking.catch(() => {});
     switch (action.type) {
       case "approve":
-        return approve(action, asked, isSameRun);
+        return approve(action, asking, isSameRun);
       case "withdraw":
-        return enqueue(() => withdraw(action));
+        return enqueueAfter(asking, () => withdraw(action));
       default:
-        return enqueue(() => save(action, actor, asked, isSameRun));
+        return enqueueAfter(asking, (asked) =>
+          save(action, actor, asked, isSameRun),
+        );
     }
   }
 
   async function save(
     action: SavedAction,
     actor: Actor,
-    asking: Promise<Asked>,
+    asked: Asked,
     isSameRun: () => boolean,
   ): Promise<ActionResult> {
-    const asked = await asking;
     const current = await refresh();
     const isJudgment =
       action.type === "mark-variations" || action.type === "report-checks";
@@ -933,10 +951,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
 
   async function approve(
     { item: id, ...seen }: Extract<BookAction, { type: "approve" }>,
-    asked: Promise<Asked>,
+    asking: Promise<Asked>,
     isSameRun: () => boolean,
   ): Promise<ActionResult> {
-    const begun = await enqueue(() =>
+    const begun = await enqueueAfter(asking, (asked) =>
       beginApproval(id, seen, asked, isSameRun),
     );
     if ("result" in begun) return begun.result;
@@ -1163,7 +1181,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   async function beginApproval(
     id: string,
     seen: { source: string; plan: string },
-    asking: Promise<Asked>,
+    asked: Asked,
     isSameRun: () => boolean,
   ): Promise<
     | { result: ActionResult }
@@ -1175,7 +1193,6 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         look: Look | null;
       }
   > {
-    const asked = await asking;
     const refused = (current: Current, error: string) => ({
       result: fail(current, error),
     });

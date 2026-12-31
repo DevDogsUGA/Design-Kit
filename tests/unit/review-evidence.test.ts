@@ -69,6 +69,8 @@ let beforeMove: () => unknown;
 let duringChecks: () => unknown;
 /** Runs once, right after the server has looked at the files. */
 let afterRead: () => unknown;
+/** Runs once, at the end of a walk of the packages, which waits for it. */
+let afterWalk: () => unknown;
 
 const at = (path: string) => join(app, path);
 function write(path: string, text: string | object): void {
@@ -161,6 +163,13 @@ function open({ isFollowing = true } = {}): ReviewBook {
       previews: {
         files: {
           ...followed,
+          async look() {
+            const found = await followed.look();
+            const change = afterWalk;
+            afterWalk = () => {};
+            await change();
+            return found;
+          },
           async read(...given) {
             const lists = await followed.read(...given);
             const change = afterRead;
@@ -244,7 +253,7 @@ beforeEach(async () => {
   app = join(root, "apps/web");
   stories = [];
   books = [];
-  beforeMove = duringChecks = afterRead = () => {};
+  beforeMove = duringChecks = afterRead = afterWalk = () => {};
   write("../../.gitignore", "node_modules\ndist\ngenerated\n.design-kit\n");
   write("../../package.json", { workspaces: ["apps/*", "packages/*"] });
   write("design-kit.json", config);
@@ -627,6 +636,98 @@ describe("a type check (S1)", () => {
     await finish(book, "draft-chip");
     duringChecks = () => write(path, "{}");
     await act(book, { type: "approve", item: "draft-chip" });
+  });
+});
+
+describe("while a walk of the packages takes long (S2)", () => {
+  /** The next walk takes this long. Resolves when that wait begins. */
+  const slowWalk = (ms: number) =>
+    new Promise<void>((resolve) => {
+      afterWalk = () => {
+        resolve();
+        return sleep(ms);
+      };
+    });
+
+  it.each(["a mark", "an approval"])(
+    "answers another read during %s",
+    async (name) => {
+      const book = await openStarted();
+      await finish(book, "draft-chip");
+      const action =
+        name === "a mark"
+          ? await markOf(book, "ui-button")
+          : { type: "approve" as const, item: "draft-chip" };
+      const walking = slowWalk(3000);
+      let hasEnded = false;
+      const clicked = ask(book, action).finally(() => (hasEnded = true));
+      await walking;
+      const start = performance.now();
+      await book.readState();
+      expect(performance.now() - start).toBeLessThan(200);
+      expect(hasEnded).toBe(false);
+      expect(await clicked).toMatchObject({ ok: true });
+    },
+    15_000,
+  );
+
+  it("saves the actions in the order in which they came", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    const walking = slowWalk(300);
+    const marked = ask(book, mark);
+    await walking;
+    const undone = ask(book, { ...mark, isApproved: false });
+    expect(await marked).toMatchObject({ ok: true });
+    expect(await undone).toMatchObject({ ok: true });
+    expect((await has(book, "ui-button")).marks).toBe(false);
+  });
+
+  it("goes on after a walk that failed, still in that order", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    const walking = slowWalk(300);
+    const marked = ask(book, mark);
+    await walking;
+    afterWalk = () => {
+      throw new Error("The disk is full.");
+    };
+    const failed = ask(book, mark);
+    await expect(failed).rejects.toThrow("The disk is full.");
+    const undone = ask(book, { ...mark, isApproved: false });
+    expect(await marked).toMatchObject({ ok: true });
+    expect(await undone).toMatchObject({ ok: true });
+    expect((await has(book, "ui-button")).marks).toBe(false);
+  });
+
+  it("does not use a walk from before the click", async () => {
+    const book = await openStarted();
+    const mark = await markOf(book, "ui-button");
+    const walking = slowWalk(300);
+    const first = ask(book, await markOf(book, "ui-tooltip"));
+    await walking;
+    append("node_modules/react/index.js");
+    expect(await ask(book, mark)).toMatchObject({ ok: false, isStale: true });
+    await first;
+    expect(await has(book, "ui-tooltip")).toEqual(NONE);
+    expect(await has(book, "ui-button")).toEqual(NONE);
+  });
+
+  it("counts no mark whose package changes while it waits for its turn", async () => {
+    const book = await openStarted();
+    const waiting = await markOf(book, "ui-button");
+    const walking = slowWalk(600);
+    const first = ask(book, await markOf(book, "ui-tooltip"));
+    await walking;
+    const second = ask(book, waiting);
+    await sleep(300);
+    append("node_modules/react/index.js");
+    await Promise.all([first, second]);
+    // The next click walks again, and finds the package.
+    await ask(book, waiting);
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    await start();
+    expect(await has(book, "ui-button")).toEqual(NONE);
   });
 });
 
