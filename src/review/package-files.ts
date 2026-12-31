@@ -123,10 +123,13 @@ export async function readPackageFiles({
       await rest();
     }
   }
+  const lines: string[] = [];
+  for (const [folder, hash] of found) {
+    lines.push(`${toPosixPath(relative(root, folder))} ${hash}`);
+    await rest();
+  }
   longestTurnMs = Math.max(longestTurnMs, performance.now() - turn);
-  const lines = [...found].map(
-    ([folder, hash]) => `${toPosixPath(relative(root, folder))} ${hash}`,
-  );
+  await nextTurn();
   return {
     folders: found,
     hash: sha256(lines.sort().join("\n")),
