@@ -21,6 +21,7 @@ import { type FileChange, hashSource } from "./approval-file";
 import {
   type FileList,
   hashOfNames,
+  INLINED_NAMES,
   PACKAGES_PATH,
   PUBLIC_NAMES,
   SETTING_NAMES,
@@ -127,6 +128,10 @@ const CONFIG_SCRIPT =
   /^(vite|postcss|tailwind|next|astro|svelte)\.config\.([cm]?[jt]s|json)$/;
 const SETTINGS =
   /^(package\.json|(tsconfig|jsconfig)(\..+)?\.json|\.env(\..+)?|\.browserslistrc|\.postcssrc(\..+)?)$/;
+/** What can have a style sheet in Less. */
+const LESS = /\.(less|vue|svelte|astro)$/i;
+/** Scripts and documents. A sheet has no use for their bytes. */
+const NOT_INLINED = /\.([cm]?[jt]sx?|vue|svelte|astro|mdx?|txt|html?)$/i;
 /** Files that no build of the app can lead an import to. */
 const IGNORED_FOLDERS = new Set(["node_modules", ".git", ".design-kit"]);
 
@@ -181,6 +186,7 @@ export function createItemFiles({
   let nextLook: Promise<PackageFiles> | null = null;
   const hashes = new Map<string, { stamp: string; hash: string }>();
   const unfollowed = new Map<string, { stamp: string; has: boolean }>();
+  const inlining = new Map<string, { stamp: string; has: boolean }>();
 
   // ---- Looking at the disk
 
@@ -307,18 +313,34 @@ export function createItemFiles({
   }
 
   /** True when the file has an import that the builder does not follow. */
-  function canLoadAny(file: string): boolean {
+  const canLoadAny = (file: string): boolean =>
+    asksText(unfollowed, file, (text) => hasUnfollowedImports(text, file));
+
+  /**
+   * True when the file has a sheet with `data-uri()`. Less puts the bytes of a
+   * file into the styles then, and names that file to nobody.
+   */
+  const inlinesFiles = (file: string): boolean =>
+    LESS.test(file) &&
+    asksText(inlining, file, (text) => text.includes("data-uri("));
+
+  /** Asks again only when the file has changed. */
+  function asksText(
+    answers: Map<string, { stamp: string; has: boolean }>,
+    file: string,
+    question: (text: string) => boolean,
+  ): boolean {
     const stamp = stampOf(file);
     if (stamp === null) return false;
-    const before = unfollowed.get(file);
+    const before = answers.get(file);
     if (before?.stamp === stamp) return before.has;
     let has = true;
     try {
-      has = hasUnfollowedImports(readFileSync(file, "utf8"), file);
+      has = question(readFileSync(file, "utf8"));
     } catch {
       // It has just gone. The next look says so.
     }
-    unfollowed.set(file, { stamp, has });
+    answers.set(file, { stamp, has });
     return has;
   }
 
@@ -434,6 +456,23 @@ export function createItemFiles({
     const from = findSnapshot();
     const loaded = readLoaded(items, sources, shown, from.given);
     const shared = await splitByValue(shown.shared);
+    /** What `data-uri()` can read. Nobody knows which of them it is. */
+    const inlined = [...(known ?? from.known)].filter(
+      (file) => !NOT_INLINED.test(file),
+    );
+    const inlinedNames: FileList = {
+      [INLINED_NAMES]: hashOfNames(inlined.map(keyOf)),
+    };
+    const isSharedInlining = Object.keys(shown.shared)
+      .map(pathOf)
+      .some(inlinesFiles);
+    const inlines = (id: string): boolean =>
+      isSharedInlining ||
+      [
+        ...Object.keys(sources[id]?.files ?? {}).map(pathOf),
+        ...Object.keys(shown.items[id]?.styles ?? {}).map(pathOf),
+        ...(loaded.files.get(id) ?? []),
+      ].some(inlinesFiles);
 
     const changes = new Map<string, ChangedFile | null>();
     const changeAt = (file: string): ChangedFile | null => {
@@ -539,6 +578,14 @@ export function createItemFiles({
           ? compareValues(from, before, files)
           : changeOfValues(from, own.values),
         takenOver([...Object.keys(files).map(pathOf), ...others]),
+        ...(inlines(item.id)
+          ? moved
+              .filter((file) => !NOT_INLINED.test(file))
+              .map((file) => ({
+                file: keyOf(file),
+                at: statOf(file)?.ctimeMs ?? noteTime(from, file),
+              }))
+          : []),
       ]);
       if (!before) from.first.set(item.id, files);
       const kept = keep(from, name, change);
@@ -555,6 +602,7 @@ export function createItemFiles({
     const namedOf = (id: string): string[] => [
       ...Object.keys(shown.items[id]?.styles ?? {}).map(pathOf),
       ...(loaded.files.get(id) ?? []),
+      ...(inlines(id) ? inlined : []),
     ];
     const othersOf = (id: string): string[] => [
       ...namedOf(id),
@@ -661,6 +709,7 @@ export function createItemFiles({
         lists: [
           ...lists,
           names,
+          inlines(id) ? inlinedNames : {},
           // The previews have these packages. A package can change after the last
           // walk, and then the next one finds another hash.
           { [PACKAGES_PATH]: from.packages.hash },
@@ -724,7 +773,7 @@ export function createItemFiles({
             if (packages?.hash !== hash) return false;
             continue;
           }
-          const named = names[key];
+          const named = names[key] ?? inlinedNames[key];
           if (named !== undefined) {
             if (named !== hash) return false;
             continue;

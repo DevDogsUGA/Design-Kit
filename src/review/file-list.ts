@@ -17,6 +17,12 @@ export const SETTING_NAMES = "names of settings";
  */
 export const PUBLIC_NAMES = "names of public files";
 
+/**
+ * Not a path. The names of the files that `data-uri()` of Less can read, for an
+ * item with such a sheet. Without the file, Less keeps the address.
+ */
+export const INLINED_NAMES = "names of files for data-uri";
+
 export const hashOfNames = (names: readonly string[]): string =>
   sha256([...names].sort().join("\n"));
 

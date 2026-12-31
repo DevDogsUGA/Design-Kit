@@ -837,6 +837,67 @@ describe("while a walk of the packages takes long (S2)", () => {
   });
 });
 
+describe("an image that Less puts into a sheet (B9)", () => {
+  const LOGO = "src/art/brand.svg";
+  /** Less finds the path in `globalVars`, and Vite does not name the image. */
+  const openWithLogo = async (sheet: string) => {
+    write(LOGO, "<svg/>");
+    write("src/ui/logo.less", ".logo { background: data-uri(@asset); }\n");
+    write("src/ui/button.less", sheet);
+    write(
+      "src/ui/button.tsx",
+      'import "./button.less";\nexport const Button = () => null;\n',
+    );
+    report.files.push(...page("ui-button", "src/ui/button.less"));
+    const book = await openStarted();
+    await finish(book, "ui-button");
+    await finish(book, "ui-tooltip");
+    return book;
+  };
+
+  it.each<[string, string, () => unknown]>([
+    [
+      "an edit, with the function in the sheet",
+      ".button { background: data-uri(@asset); }\n",
+      () => write(LOGO, "<svg><circle/></svg>"),
+    ],
+    [
+      "an edit, with the function in a sheet behind it",
+      '@import "./logo.less";\n',
+      () => write(LOGO, "<svg><circle/></svg>"),
+    ],
+    [
+      "a new image",
+      ".button { background: data-uri(@asset); }\n",
+      () => write("src/art/new.svg", "<svg/>"),
+    ],
+  ])("drops the marks of the item after %s", async (_, sheet, edit) => {
+    const book = await openWithLogo(sheet);
+    await edit();
+    await itemFiles.look();
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    const mark = await markOf(book, "ui-button");
+    expect(await ask(book, mark)).toMatchObject({ ok: false, isStale: true });
+    expect(await has(book, "ui-tooltip")).toEqual(BOTH);
+    await start();
+    expect(await has(book, "ui-button")).toEqual(NONE);
+    expect(await has(book, "ui-tooltip")).toEqual(BOTH);
+    await finish(book, "ui-button");
+    expect(await has(book, "ui-button")).toEqual(BOTH);
+  });
+
+  it.each(["src/ui/other.tsx", "docs/guide.md"])(
+    "keeps them after an edit of %s",
+    async (path) => {
+      write("docs/guide.md", "# Guide\n");
+      const book = await openWithLogo("a { b: data-uri(@asset); }\n");
+      append(path);
+      await start();
+      expect(await has(book, "ui-button")).toEqual(BOTH);
+    },
+  );
+});
+
 describe("a file of another item that a page has asked for (S3)", () => {
   const TOOLTIP = "src/ui/tooltip.tsx";
   /** A page asks now, and the reader does not know that a button uses it. */
