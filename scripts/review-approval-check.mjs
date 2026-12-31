@@ -760,6 +760,7 @@ try {
     .getByText(/^(Moving the files|Running|Waiting for Storybook)/)
     .waitFor();
   check("The page shows each step while an approval runs", true);
+  const { run: runOfChip } = await readRun();
   await page.getByRole("link", { name: "Library", exact: true }).click();
   await at(`/library/${chip.id}`);
   await page
@@ -854,6 +855,8 @@ try {
         issues: [],
       })),
     });
+  // The chip moved, and the Library still shows it.
+  await laterThan(runOfChip);
   await page.goto(`${origin}/review/${tag.id}/approve`);
   await settled(1);
   await markAll(tag.id);
