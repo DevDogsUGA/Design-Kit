@@ -400,6 +400,7 @@ export function changeDetectionAdapter() {
             setHeader(name, value) {
               resHeaders.set(name.toLowerCase(), value);
             },
+            once() {},
             end(text) {
               body = text;
               resolveEnd();
@@ -538,7 +539,7 @@ export function changeDetectionAdapter() {
         const body = new Promise<string>((end) =>
           handler?.(
             requestOf(url),
-            { statusCode: 0, setHeader() {}, end },
+            { statusCode: 0, setHeader() {}, once() {}, end },
             () => end("null"),
           ),
         );

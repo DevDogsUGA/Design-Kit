@@ -67,7 +67,7 @@ const ask = (url: string) =>
   new Promise<string>((resolve) =>
     handler?.(
       { method: "GET", url, headers: {}, async *[Symbol.asyncIterator]() {} },
-      { statusCode: 0, setHeader() {}, end: resolve },
+      { statusCode: 0, setHeader() {}, once() {}, end: resolve },
       () => resolve("next"),
     ),
   );

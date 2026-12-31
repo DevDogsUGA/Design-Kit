@@ -131,7 +131,7 @@ describe("the report of the addon", () => {
     createLoadedFiles(root, {
       sourcesOf: (address) => {
         looks += 1;
-        return [join(root, address)];
+        return [join(root, address.split("?")[0] ?? "")];
       },
     });
   const inRoot = (name: string) => join(root, name);
@@ -208,12 +208,12 @@ describe("the report of the addon", () => {
     const file = inRoot("card.ts");
     const name = (page: string, story: string) =>
       list.name({ page, story, addresses: ["/card.ts"], isGone: false });
-    list.ask("/card.ts");
+    list.ask("/card.ts")();
     name("1", "card--a");
     expect(list.report([]).asked).toEqual([]);
     vi.advanceTimersByTime(60_000);
-    list.ask("/card.ts");
-    list.ask("/card.ts");
+    list.ask("/card.ts")();
+    list.ask("/card.ts")();
     const asked = [{ file, at: Date.now() }];
     expect(list.report([]).asked).toEqual(asked);
     // One of the two pages has not said it yet.
@@ -236,9 +236,34 @@ describe("the report of the addon", () => {
 
   it("forgets that a page has asked when it left without a word (S3)", () => {
     const list = loaded();
-    list.ask("/card.ts");
+    list.ask("/card.ts")();
     vi.advanceTimersByTime(9000);
     expect(list.report([]).asked).toHaveLength(1);
+    vi.advanceTimersByTime(2000);
+    expect(list.report([]).asked).toEqual([]);
+  });
+
+  it("knows a request until its response has ended (B5)", () => {
+    const list = loaded();
+    const asked = [{ file: inRoot("card.ts"), at: Date.now() }];
+    const end = list.ask("/card.ts?t=1");
+    vi.advanceTimersByTime(60_000);
+    expect(list.report([]).asked).toEqual(asked);
+    // Another page loads the same file, and then a newer code of it.
+    list.ask("/card.ts?t=1")();
+    const name = (address: string) =>
+      list.name({
+        ...{ page: "1", story: "card--a", isGone: false },
+        addresses: [address],
+      });
+    name("/card.ts?t=1");
+    list.ask("/card.ts?t=2")();
+    name("/card.ts?t=2");
+    vi.advanceTimersByTime(60_000);
+    expect(list.report([]).asked).toEqual(asked);
+    end();
+    vi.advanceTimersByTime(9000);
+    expect(list.report([]).asked).toEqual(asked);
     vi.advanceTimersByTime(2000);
     expect(list.report([]).asked).toEqual([]);
   });

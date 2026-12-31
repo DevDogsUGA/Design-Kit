@@ -15,8 +15,11 @@ import {
 type FileEvent = PreviewReport["events"][number];
 
 export interface LoadedFiles {
-  /** A page asked for this address. Nobody knows yet which page. */
-  ask: (address: string) => void;
+  /**
+   * A page asked for this address. Nobody knows yet which page. Call the answer
+   * when the response has ended, or when its connection is closed.
+   */
+  ask: (address: string) => () => void;
   /** A page says which story it shows, and what it has loaded. */
   name: (loads: PageLoads) => void;
   watch: (event: FileEvent) => void;
@@ -25,7 +28,10 @@ export interface LoadedFiles {
 
 /** A list of a page can arrive after the goodbye of the page. */
 const LATE_MS = 10_000;
-/** A page that has not named a file for so long has left without a word. */
+/**
+ * A page that has not named a file for so long after the end of the response has
+ * left without a word.
+ */
 const ASKED_MS = 10_000;
 
 interface LoadedFile {
@@ -38,6 +44,8 @@ interface LoadedFile {
    * time.
    */
   asked: Map<string, Asked>;
+  /** The ones from before a newer address, while a page can still load them. */
+  older: Asked[];
 }
 
 interface Asked {
@@ -46,9 +54,17 @@ interface Asked {
   isNamed: boolean;
   /** How many requests no page has named yet. */
   open: number;
-  /** When the last request came. */
+  /** How many of them have no end yet. */
+  loading: number;
+  /** When the first of them came. */
   at: number;
+  /** When the last response ended. */
+  endedAt: number;
 }
+
+/** True while a page can still say that it has loaded this. */
+const isWaiting = ({ open, loading, endedAt }: Asked): boolean =>
+  loading > 0 || (open > 0 && Date.now() - endedAt < ASKED_MS);
 
 interface Page {
   stories: Set<string>;
@@ -77,6 +93,7 @@ export function createLoadedFiles(
       stories: new Set(),
       near: new Set(),
       asked: new Map(),
+      older: [],
     };
     loaded.set(path, found);
     return found;
@@ -91,14 +108,27 @@ export function createLoadedFiles(
   return {
     ask(address) {
       const file = fileOf(address);
-      if (!file) return;
+      if (!file) return () => {};
       const clean = cleanAddress(address);
       const known = file.asked.get(clean);
-      const at = Date.now();
-      if (known?.address === address) {
-        known.open += 1;
-        known.at = at;
-      } else file.asked.set(clean, { address, isNamed: false, open: 1, at });
+      const isSame = known?.address === address;
+      if (known && !isSame)
+        file.older = [...file.older, known].filter(isWaiting);
+      const now = { at: Date.now(), endedAt: Date.now() };
+      const asked: Asked = isSame
+        ? known
+        : { address, isNamed: false, open: 0, loading: 0, ...now };
+      file.asked.set(clean, asked);
+      if (!isWaiting(asked)) Object.assign(asked, { open: 0, ...now });
+      asked.open += 1;
+      asked.loading += 1;
+      let hasEnded = false;
+      return () => {
+        if (hasEnded) return;
+        hasEnded = true;
+        asked.loading -= 1;
+        asked.endedAt = Date.now();
+      };
     },
     name({ page: name, story, addresses, isGone }) {
       const page = pages.get(name) ?? {
@@ -112,11 +142,15 @@ export function createLoadedFiles(
         if (!file) continue;
         page.files.add(file);
         file.stories.add(story);
-        const asked = file.asked.get(cleanAddress(address));
-        if (asked?.address !== address) continue;
+        const asked = [
+          file.asked.get(cleanAddress(address)),
+          ...file.older,
+        ].find((one) => one?.address === address);
+        if (!asked) continue;
         asked.isNamed = true;
-        // A page can also name what it had in its own cache.
-        asked.open = Math.max(0, asked.open - 1);
+        // A page can also name what it had in its own cache. No page names a file
+        // before the end of its response.
+        asked.open = Math.max(asked.loading, asked.open - 1);
       }
       for (const { near } of page.files)
         for (const shown of page.stories) near.add(shown);
@@ -134,17 +168,14 @@ export function createLoadedFiles(
         { stories: Set<string>; near: Set<string>; isOpen: boolean }
       >();
       const askedAt = new Map<string, number>();
-      for (const { address, stories, near, asked } of loaded.values()) {
-        const all = [...asked.values()];
-        const isOpen = all.some(({ isNamed }) => !isNamed);
-        const last = Math.max(
-          0,
-          ...all.filter(({ open }) => open > 0).map(({ at }) => at),
-        );
+      for (const { address, stories, near, asked, older } of loaded.values()) {
+        const isOpen = [...asked.values()].some(({ isNamed }) => !isNamed);
+        const waiting = [...asked.values(), ...older].filter(isWaiting);
+        const first = Math.min(...waiting.map(({ at }) => at));
         // A sheet has the text of every sheet that it imports.
         for (const file of files.sourcesOf(address)) {
-          if (Date.now() - last < ASKED_MS)
-            askedAt.set(file, Math.max(last, askedAt.get(file) ?? 0));
+          if (waiting.length > 0)
+            askedAt.set(file, Math.min(first, askedAt.get(file) ?? first));
           const known = found.get(file);
           found.set(file, {
             stories: new Set([...(known?.stories ?? []), ...stories]),

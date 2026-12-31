@@ -27,9 +27,10 @@ export interface PreviewReport {
     importers?: string[];
   }[];
   /**
-   * The files that a page asked for in the last seconds and that no page has
-   * named since. Another page can have named them before. Without this list,
-   * every file that nobody has named is one.
+   * The files that a page asked for and has not named, while the request is open
+   * and for some seconds after it. `at` is the time of the first such request.
+   * Another page can have named them before. Without this list, every file that
+   * nobody has named is one.
    */
   asked?: { file: string; at: number }[];
   /** What the watcher of the builder saw since Storybook started. */

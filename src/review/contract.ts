@@ -370,8 +370,9 @@ export type ActionResult =
   /**
    * `details` is the output of a failed command. `hasOtherPlan` when Approve
    * would change other files than the dialog listed. `isStale` when a file of
-   * the item changed after Storybook started. `isFromOldPreview` when Storybook
-   * ended while the action waited.
+   * the item changed after Storybook started. `isForNow` when nobody knows yet
+   * whether the item uses that file, so the next try can work.
+   * `isFromOldPreview` when Storybook ended while the action waited.
    */
   | {
       ok: false;
@@ -379,6 +380,7 @@ export type ActionResult =
       details?: string;
       hasOtherPlan?: true;
       isStale?: true;
+      isForNow?: true;
       isFromOldPreview?: true;
       state: ReviewState;
     };

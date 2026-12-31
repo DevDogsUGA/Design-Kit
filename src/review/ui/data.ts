@@ -225,6 +225,7 @@ export type Outcome =
       /** As in `OldPreviewResult`. */
       isFromOldPreview?: boolean;
       isStale?: boolean;
+      isForNow?: boolean;
     } & Failure);
 
 export type Act = (
@@ -279,6 +280,7 @@ async function post(
       ...(isRecord(body) &&
         body.isFromOldPreview === true && { isFromOldPreview: true }),
       ...(isRecord(body) && body.isStale === true && { isStale: true }),
+      ...(isRecord(body) && body.isForNow === true && { isForNow: true }),
       ...(state && { state }),
     },
     state,

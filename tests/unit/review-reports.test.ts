@@ -27,6 +27,7 @@ function start() {
   let isReachable = true;
   let isOldPreview = false;
   let isStale = false;
+  let isForNow = false;
   let storybookRun = 0;
   let listed: VariationKey[] = [];
   const saved = new Map<VariationKey, CheckIssue[]>();
@@ -99,6 +100,7 @@ function start() {
               ok: false,
               error: "tag.tsx changed.",
               isStale: true,
+              ...(isForNow && { isForNow: true }),
               state: state(),
             });
             return;
@@ -180,6 +182,8 @@ function start() {
     /** Storybook has started again, and the page does not know it yet. */
     restart: (isOld: boolean) => (isOldPreview = isOld),
     stale: (value: boolean) => (isStale = value),
+    /** A page still loads a file that changed. */
+    staleForNow: (value: boolean) => (isStale = isForNow = value),
     /** The review lists these variations of the item. */
     list(keys: VariationKey[]) {
       listed = keys;
@@ -474,6 +478,63 @@ describe("the queue of check results", () => {
     page.stale(false);
     page.queue.updateRun(1);
     expect(page.again).toEqual([phone]);
+  });
+  it("sends a check again when the refusal is for the moment (B6)", async () => {
+    const page = start();
+    page.staleForNow(true);
+    await page.report([contrast]);
+    await page.answer();
+    page.staleForNow(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(page.requests).toHaveLength(2);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+    expect(page.again).toEqual([]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.requests).toHaveLength(2);
+  });
+  it.each(["for the moment", "until a restart that never comes"])(
+    "says after 30 seconds that a check is not saved, refused %s (B6)",
+    async (name) => {
+      const page = start();
+      if (name === "for the moment") page.staleForNow(true);
+      else page.stale(true);
+      await page.report([]);
+      for (let second = 0; second < 29; second += 1) {
+        await page.answer();
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(page.failures.every((error) => error === null)).toBe(true);
+      for (let second = 0; second < 3; second += 1) {
+        await page.answer();
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(page.failures.at(-1)).toContain("not saved after 30 seconds");
+      expect(page.failures.at(-1)).toContain("tag.tsx changed.");
+      const { length } = page.requests;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(page.requests).toHaveLength(length);
+      // "Run checks" works again.
+      page.staleForNow(false);
+      page.rerun([]);
+      await vi.advanceTimersByTimeAsync(300);
+      await page.answer();
+      expect(page.rulesOf(phone)).toEqual([]);
+      expect(page.failures.at(-1)).toBeNull();
+    },
+  );
+  it("runs a check again when the restart comes after that text (B6)", async () => {
+    const page = start();
+    page.queue.updateRun(0);
+    page.stale(true);
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(page.failures.at(-1)).toContain("not saved after 30 seconds");
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([phone]);
+    expect(page.failures.at(-1)).toBeNull();
   });
   it("says nothing when a check came from a preview before a restart", async () => {
     const page = start();

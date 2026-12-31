@@ -50,8 +50,11 @@ export interface ChangedFile {
 export interface ItemLists {
   /** Null while every file on the list is as it was when Storybook started. */
   changed: (item: string, includeUnnamed?: boolean) => ChangedFile | null;
-  /** Looks at the files behind the item for a mark that is saved now. */
-  describe: (item: string) => Promise<Look>;
+  /**
+   * Looks at the files behind the item for a mark that is saved now. The click
+   * came at `since`.
+   */
+  describe: (item: string, since: number) => Promise<Look>;
   /** True while each of these files has this content. */
   isCurrent: (list: FileList) => Promise<boolean>;
 }
@@ -59,6 +62,11 @@ export interface ItemLists {
 export interface Look {
   /** The file that makes the item stale. Null when a mark can count. */
   change: ChangedFile | null;
+  /**
+   * True when only a file changed that a page has asked for and not named. The
+   * next look can know that another item uses it.
+   */
+  isForNow: boolean;
   /** What the mark is about. Its own files are in `ItemFacts.source`. */
   lists: FileList[];
   /**
@@ -533,8 +541,10 @@ export function createItemFiles({
         takenOver([...Object.keys(files).map(pathOf), ...others]),
       ]);
       if (!before) from.first.set(item.id, files);
+      const kept = keep(from, name, change);
+      sure.set(item.id, newest([forAll, kept]));
       return newest([
-        keep(from, name, change),
+        kept,
         // Nothing keeps these, because the next look can know whose they are.
         ...unsure.map((file) => changeAt(file)),
         takenOver(unsure),
@@ -551,6 +561,8 @@ export function createItemFiles({
       ...(loaded.unsure.get(id) ?? []),
     ];
     const ownBytes = new Map<string, string[]>();
+    /** By item, the change of a file that is on its list for sure. */
+    const sure = new Map<string, ChangedFile | null>();
     const forAll = await changedForAll(from);
     const changed = new Map<string, ChangedFile | null>();
     for (const item of items)
@@ -582,9 +594,19 @@ export function createItemFiles({
       return includeUnnamed ? newest([known, ...more.map(changeAt)]) : known;
     }
 
-    async function describe(id: string): Promise<Look> {
+    async function describe(id: string, since: number): Promise<Look> {
+      // The page of the item can be the one that still loads such a file. Without
+      // it on the list, the mark would stay when the file changes later.
+      const asked = (loaded.open.get(id) ?? []).filter((file) => {
+        const entry = report.asked?.find((other) => other.file === file);
+        return entry !== undefined && entry.at <= since;
+      });
       const mine = [
-        ...new Set([...othersOf(id), ...(loaded.unnamed.get(id) ?? [])]),
+        ...new Set([
+          ...othersOf(id),
+          ...(loaded.unnamed.get(id) ?? []),
+          ...asked,
+        ]),
       ];
       const own = ownBytes.get(id) ?? [];
       const all = [
@@ -613,16 +635,29 @@ export function createItemFiles({
         newest(
           files.filter((file) => stampOf(file) !== stamps.get(file)).map(nowAt),
         );
+      // The files can change after `read` has looked at them, and while this
+      // reads them. So each one has to be as in the snapshot after its hash.
+      const certain = newest([
+        sure.get(id) ?? null,
+        ...[
+          ...own,
+          ...namedOf(id),
+          ...shared.bytes,
+          ...settings,
+          ...publicFiles,
+        ].map((file) => changeOf(from, file)),
+        ...changedPackages(from, packagesThen),
+      ]);
+      const change = newest([
+        certain,
+        changedForItem(id, true),
+        ...[...mine, ...(loaded.open.get(id) ?? [])].map((file) =>
+          changeOf(from, file),
+        ),
+      ]);
       return {
-        // The files can change after `read` has looked at them, and while this
-        // reads them. So each one has to be as in the snapshot after its hash.
-        change: newest([
-          changedForItem(id, true),
-          ...[...all, ...(loaded.open.get(id) ?? [])].map((file) =>
-            changeOf(from, file),
-          ),
-          ...changedPackages(from, packagesThen),
-        ]),
+        change,
+        isForNow: change !== null && certain === null,
         lists: [
           ...lists,
           names,

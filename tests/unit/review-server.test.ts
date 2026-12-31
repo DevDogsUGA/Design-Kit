@@ -769,13 +769,13 @@ describe("the review server", () => {
       }
       await poll();
       replace(story, before + "// edited off screen");
+      await wait(1600);
+      expect(restarts).not.toHaveBeenCalled();
+      // The studio keeps this result until the restart.
       expect(await send("report-checks")).toMatchObject({
         ok: false,
         isStale: true,
       });
-      await wait(1100);
-      expect(restarts).not.toHaveBeenCalled();
-      await poll(item);
       await vi.waitFor(() => expect(restarts).toHaveBeenCalledOnce(), {
         timeout: 2000,
       });

@@ -73,6 +73,8 @@ let duringChecks: () => unknown;
 let afterRead: () => unknown;
 /** Runs once, at the end of a walk of the packages, which waits for it. */
 let afterWalk: () => unknown;
+/** The items that the server wants another Storybook for. */
+let restarts: string[];
 /** Runs once, before the pages answer. The answer waits for it. */
 let beforeAnswer: () => unknown;
 
@@ -190,6 +192,7 @@ function open({ isFollowing = true } = {}): ReviewBook {
           return isAnswering;
         },
         reportMs: 300,
+        requestRestart: (item) => restarts.push(item),
       },
     }),
   });
@@ -260,6 +263,7 @@ beforeEach(async () => {
   app = join(root, "apps/web");
   stories = [];
   books = [];
+  restarts = [];
   isAnswering = true;
   beforeMove = duringChecks = afterRead = () => {};
   afterWalk = beforeAnswer = () => {};
@@ -891,6 +895,43 @@ describe("a file of another item that a page has asked for (S3)", () => {
     await sleep(100);
     names(item);
     expect((await clicked).ok).toBe(item === "ui-tooltip");
+  });
+
+  it("is a refusal for the moment, and asks for a restart (B6)", async () => {
+    const book = await openStarted();
+    const results = (await keysOf(book, "ui-button")).map((variation) => ({
+      ...{ variation, issues: [] },
+    }));
+    const check = {
+      type: "report-checks" as const,
+      item: "ui-button",
+      results,
+    };
+    append(TOOLTIP);
+    asks();
+    expect(await ask(book, check)).toMatchObject({
+      ...{ ok: false, isStale: true, isForNow: true },
+    });
+    expect(restarts).toEqual(["ui-button"]);
+    names("ui-tooltip");
+    expect(await ask(book, check)).toMatchObject({ ok: true });
+    append("src/ui/button.tsx");
+    const refused = await ask(book, check);
+    expect(refused).toMatchObject({ ok: false, isStale: true });
+    expect(refused).not.toHaveProperty("isForNow");
+    expect(restarts).toEqual(["ui-button", "ui-button"]);
+  });
+
+  it("belongs to a mark while its request is still open (B5)", async () => {
+    const book = await openStarted();
+    // The request is older than the click, and the pages do not name it in time.
+    report.asked = [{ file: at(TOOLTIP), at: Date.now() - 60_000 }];
+    await act(book, await markOf(book, "ui-button"));
+    expect((await has(book, "ui-button")).marks).toBe(true);
+    report.asked = [];
+    append(TOOLTIP);
+    await start();
+    expect((await has(book, "ui-button")).marks).toBe(false);
   });
 
   it("does not hold up a click when a page asks after it", async () => {

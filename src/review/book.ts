@@ -587,7 +587,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       followed.at >= since
         ? followed
         : await follow(facts.items, await sources.read(facts.items), current);
-    return now && now.lists.describe(id);
+    return now && now.lists.describe(id, since || Date.now());
   }
 
   /** The lists of a mark that is saved now are about the files of now. */
@@ -831,11 +831,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   /** Why nothing from the preview counts now. Null when it can count. */
   const refuseStale = (
     current: Current,
-    change: ChangedFile | null,
+    look: Look | null,
   ): Extract<ActionResult, { ok: false }> | null =>
-    change === null
-      ? null
-      : { ...fail(current, staleText(change)), isStale: true };
+    look?.change
+      ? {
+          ...fail(current, staleText(look.change)),
+          isStale: true,
+          ...(look.isForNow && { isForNow: true }),
+        }
+      : null;
 
   /** The preview of the click is gone, whatever else is true now. */
   const refuseOld = (
@@ -892,10 +896,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         ? await lookAt(current, action.item, asked.at)
         : null;
     if (needsPreview && look) {
-      const refused = refuseStale(current, look.change);
+      const refused = refuseStale(current, look);
       if (refused) {
-        if (action.type === "mark-variations")
-          previews?.requestRestart?.(action.item);
+        previews?.requestRestart?.(action.item);
         return refused;
       }
     }
@@ -1240,7 +1243,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (!isSameRun()) return { result: refuseOld(current) };
       if (!asked.isAnswered) return refused(current, NO_REPORT);
       const look = await lookAt(current, id, asked.at);
-      const stale = refuseStale(current, look?.change ?? null);
+      const stale = refuseStale(current, look);
       if (stale) {
         previews?.requestRestart?.(id);
         return { result: stale };

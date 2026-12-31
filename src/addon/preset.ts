@@ -89,6 +89,8 @@ interface Response {
   statusCode: number;
   setHeader: (name: string, value: string) => unknown;
   end: (body: string) => unknown;
+  /** It comes after the end of the response, and when the connection breaks. */
+  once: (event: "close", listener: () => void) => unknown;
 }
 type Handler = (request: Request, response: Response, next: () => void) => void;
 interface Server {
@@ -236,7 +238,7 @@ export function experimental_devServer(
       return;
     }
     found?.files.note(request.url ?? "");
-    found?.loaded.ask(request.url ?? "");
+    if (found) response.once("close", found.loaded.ask(request.url ?? ""));
     next();
   });
   return app;
