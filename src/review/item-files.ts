@@ -119,6 +119,8 @@ interface Snapshot {
   /** By item, its own files when this first saw them without a change. */
   first: Map<string, FileList>;
   firstShared: FileList | null;
+  /** Every file that the reader gave to an item, by absolute path. */
+  given: Set<string>;
   /**
    * The changes that this saw, by a name. They count until the next start, also
    * when a later look does not find them.
@@ -351,7 +353,7 @@ export function createItemFiles({
     const from = snapshot;
     if (from === null)
       throw new Error("Nobody has remembered the files of the previews yet.");
-    const loaded = readLoaded(items, sources, shown);
+    const loaded = readLoaded(items, sources, shown, from.given);
     const shared = await splitByValue(shown.shared);
 
     const changes = new Map<string, ChangedFile | null>();
@@ -596,6 +598,7 @@ export function createItemFiles({
     items: readonly ListedItem[],
     sources: Readonly<Record<string, Pick<ItemSources, "files">>>,
     shown: ShownSources,
+    given: Set<string>,
   ): {
     files: Map<string, string[]>;
     /**
@@ -628,6 +631,10 @@ export function createItemFiles({
         ...Object.keys(sources[id]?.files ?? {}).map(pathOf),
       ]),
     );
+    // Vite can ask for a draft again after an approval has moved it. The items
+    // that used it have another list now, and the others never had it.
+    for (const file of given) if (!statOf(file)) known.add(file);
+    for (const file of known) given.add(file);
     const files = new Map<string, string[]>();
     const unnamed = new Map<string, string[]>();
     for (const { id, stories } of items) {
@@ -707,6 +714,7 @@ export function createItemFiles({
         known: new Set([...files].filter((file) => stamps.has(file))),
         first: new Map(),
         firstShared: null,
+        given: new Set(),
         noted: new Map(),
       };
       return { root, stamps, packages: next };

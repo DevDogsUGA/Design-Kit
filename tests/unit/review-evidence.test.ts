@@ -601,6 +601,36 @@ describe("Approve", () => {
     expect(next.item).toBe("ui-tag");
   });
 
+  it.each([
+    ["has said what it loaded", true],
+    ["has not said it yet", false],
+  ])(
+    "needs no restart for an item whose page %s, when Vite asks for the moved draft again (H3)",
+    async (_, isNamed) => {
+      const book = await openStarted();
+      await finish(book, "ui-tooltip");
+      await finish(book, "draft-chip");
+      await act(book, { type: "approve", item: "draft-chip" });
+      const tooltip = at("src/ui/tooltip.tsx");
+      report = {
+        ...report,
+        files: [
+          ...report.files.filter(({ file }) => isNamed || file !== tooltip),
+          { file: at("src/draft/chip.tsx"), stories: null },
+        ],
+      };
+      expect(await ask(book, await markOf(book, "ui-tooltip"))).toMatchObject({
+        ok: true,
+      });
+      const changes: unknown[] = [];
+      await book.inspectPreviews(
+        [{ item: "ui-tooltip", isAsked: true }],
+        ([preview]) => changes.push(preview?.change),
+      );
+      expect(changes).toEqual([null]);
+    },
+  );
+
   it("refuses an item that is stale before it moves anything", async () => {
     const book = await openStarted();
     await finish(book, "draft-chip");
