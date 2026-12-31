@@ -1797,6 +1797,15 @@ try {
     );
     return texts.filter((text) => text !== undefined);
   };
+  /** Reads again only while a page takes the place of another one. */
+  const settledTexts = async () => {
+    for (let tries = 1; ; tries += 1) {
+      await settled(perStory);
+      const texts = await currentTexts();
+      if (!texts.includes(null) || tries === 10) return texts;
+      await page.waitForTimeout(300);
+    }
+  };
   let isHeld = false;
   const heldUpdates = [];
   await page.routeWebSocket(/.*/, (socket) => {
@@ -1880,8 +1889,7 @@ try {
   }
   // The group is approved, so the next one opens. Its pages have the new code.
   await at(`/review/${moved}/variations?story=strong`);
-  await settled(perStory);
-  const strongTexts = await currentTexts();
+  const strongTexts = await settledTexts();
   await page.unroute(isReview);
   const lastMark = shownAt.at(-1);
   // The checks end after the render, and their results travel together later.
@@ -1892,14 +1900,15 @@ try {
       perStory,
   );
   await page.goBack();
-  await settled(perStory);
-  const plainTexts = await currentTexts();
+  const plainTexts = await settledTexts();
   isHeld = false;
   heldUpdates.forEach((release) => release());
   // The first ones came before the studio knew the edit, or before Storybook
   // started again. The server refused them.
   const tooSoon = shownAt.slice(0, -1);
   const isNew = (text) => text?.includes("in blue");
+  if (![...strongTexts, ...plainTexts].every(isNew))
+    console.log("      texts:", JSON.stringify({ strongTexts, plainTexts }));
   const { source: newSource, variations } = current.items[moved];
   const conditions = {
     "the next group is new": strongTexts.every(isNew),
