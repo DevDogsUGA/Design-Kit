@@ -10,6 +10,7 @@ import {
   win32,
 } from "node:path";
 import {
+  COMPONENT_FILE,
   fileSpecifiers,
   SCRIPT_FILE,
   SHEET_FILE,
@@ -146,7 +147,10 @@ export interface PreviewFiles {
    * imports has the address of that one. Empty when no preview has the file.
    */
   addressesOf: (file: string) => string[];
-  /** The file at an address, and the files that it imports when it is a sheet. */
+  /**
+   * The file at an address, and the files behind its styles. Vite knows some of
+   * them only after it has compiled the sheet, so the answer can grow.
+   */
   sourcesOf: (address: string) => string[];
   /** A file of the previews contains the name of this file. */
   isNamed: (file: string) => boolean;
@@ -155,6 +159,8 @@ export interface PreviewFiles {
 export function createPreviewFiles(
   root: string,
   aliases: () => readonly Alias[],
+  /** What the builder has compiled into the sheets of a file. */
+  compiledInto: (file: string) => readonly string[] = () => [],
 ): PreviewFiles {
   /** Map from pathKey(file) to display path. */
   const display = new Map<string, string>();
@@ -307,13 +313,33 @@ export function createPreviewFiles(
     return names;
   }
 
-  /** Every file that a sheet leads to, without the sheet. */
-  function closureOf(sheet: string): string[] {
+  /**
+   * The sheets that the builder has compiled into this file. It also records each
+   * script that Tailwind only searches for classes, and no sheet has those.
+   */
+  function compiledOf(file: string): string[] {
+    const real = realPathOf(file);
+    const paths = new Set([file, ...(real === null ? [] : [real])]);
+    return (
+      [...paths]
+        .flatMap((path) => compiledInto(path))
+        .filter(isSheet)
+        // A package of the repository is a link in node_modules.
+        .flatMap((path) => realPathOf(path) ?? [])
+        .filter((path) => !path.includes("/node_modules/"))
+    );
+  }
+
+  /** Every file that the styles of a file lead to, without the file. */
+  function closureOf(start: string): string[] {
     const found: string[] = [];
-    const seen = new Set([pathKey(sheet)]);
-    const open = [sheet];
+    const seen = new Set([pathKey(start)]);
+    const open = [start];
     for (let one = open.pop(); one !== undefined; one = open.pop())
-      for (const file of importsOf(one)) {
+      for (const file of [
+        ...(isSheet(one) ? importsOf(one) : []),
+        ...compiledOf(one),
+      ]) {
         const key = pathKey(file);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -362,7 +388,10 @@ export function createPreviewFiles(
     sourcesOf(address) {
       const file = parseDevAddress(root, address);
       if (file === null) return [];
-      return isSheet(file) ? [file, ...closureOf(file)] : [file];
+      // A Vue, Svelte or Astro file can have sheets of its own.
+      return isSheet(file) || COMPONENT_FILE.test(file)
+        ? [file, ...closureOf(file)]
+        : [file];
     },
     isNamed(file) {
       const name = basename(file);

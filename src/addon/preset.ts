@@ -33,6 +33,7 @@ import {
 import { createEdits } from "./edits";
 import { createLoadedFiles, type LoadedFiles } from "./loaded";
 import { type Alias, createPreviewFiles, isOwnFile } from "./preview-files";
+import { createSheetGraph } from "./sheet-graph";
 import { listExtensions } from "../review/takeover";
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
@@ -110,19 +111,27 @@ interface Adapter {
 let channel: Channel | null = null;
 let extensions = listExtensions();
 let currentEdits: ReturnType<typeof createEdits> | null = null;
+const sheetGraph = createSheetGraph();
 
 export function experimental_serverChannel(own: Channel): Channel {
   channel = own;
   return own;
 }
 
-/** The review server knows whether an installed package has changed. */
+/**
+ * The review server knows whether an installed package has changed. The builder
+ * gives its module graph to nobody else than a plugin.
+ */
 export function viteFinal(config: InlineConfig): InlineConfig {
   if (readUse().kind !== "review") return config;
   extensions = listExtensions(config.resolve?.extensions);
-  return process.env[REVIEW_FORCE_PACKAGES] === "1"
-    ? { ...config, forceOptimizeDeps: true }
-    : config;
+  return {
+    ...config,
+    plugins: [...(config.plugins ?? []), sheetGraph.plugin],
+    ...(process.env[REVIEW_FORCE_PACKAGES] === "1" && {
+      forceOptimizeDeps: true,
+    }),
+  };
 }
 
 /** Storybook serves this folder, and copies it into a build. */
@@ -271,7 +280,7 @@ async function followEdits(options: PresetOptions, signal: AbortSignal) {
   const { projectRoot, alias } = await adapter.getResolveConfig();
   const root = projectRoot ?? process.cwd();
   const aliases = Array.isArray(alias) ? alias.filter(isAlias) : [];
-  const files = createPreviewFiles(root, () => aliases);
+  const files = createPreviewFiles(root, () => aliases, sheetGraph.filesIn);
   const loaded = createLoadedFiles(root, files);
   const edits = createEdits(files, (edit) => channel?.emit(EDIT_EVENT, edit));
   adapter.onFileChange(({ kind, path }) => {
