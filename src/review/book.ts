@@ -295,6 +295,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   let lastFingerprint = "";
   let hasAgent = false;
   let approving: ReviewState["approving"] = null;
+  /** The studio needs a moment after an approval to name the next item. */
+  let approvalEndedAt = 0;
   /**
    * What the app looked like when the approval began. It moves files, and until
    * it ends the app is in a state that means nothing for a review.
@@ -1000,6 +1002,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     if (!outcome.ok) await waitForReturn(item);
     return enqueue(async (): Promise<ActionResult> => {
       approving = null;
+      approvalEndedAt = Date.now();
       frozen = null;
       try {
         if (outcome.ok)
@@ -1392,9 +1395,13 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           inspect(
             ids.map(({ item: id, isAsked }) => {
               const item = items.get(id);
+              const change = lists.changed(id, isAsked);
               return {
                 item: id,
-                change: lists.changed(id, isAsked),
+                change: change && {
+                  ...change,
+                  at: Math.max(change.at, approvalEndedAt),
+                },
                 hasReport: item !== undefined && previews.files.hasReport(item),
               };
             }),

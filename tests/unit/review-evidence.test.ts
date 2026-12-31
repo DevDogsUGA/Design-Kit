@@ -681,6 +681,25 @@ describe("Approve", () => {
     expect(seen).toMatchObject([{ file: "src/ui/button.css" }]);
   });
 
+  it("counts the end of an approval as the last change, so the reviewer can go to the next item first (H3)", async () => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    let edited = 0;
+    duringChecks = async () => {
+      append("src/ui/button.css");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      edited = Date.now();
+    };
+    await act(book, { type: "approve", item: "draft-chip" });
+    const times: (number | undefined)[] = [];
+    await book.inspectPreviews(
+      [{ item: "ui-button", isAsked: true }],
+      ([preview]) => times.push(preview?.change?.at),
+    );
+    expect(times).toHaveLength(1);
+    expect(times[0]).toBeGreaterThanOrEqual(edited);
+  });
+
   it("gives the marks back when somebody withdraws it in a fresh clone", async () => {
     const book = await openStarted();
     await finish(book, "ui-button");
