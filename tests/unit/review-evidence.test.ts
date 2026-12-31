@@ -661,6 +661,26 @@ describe("Approve", () => {
     await act(book, { type: "approve", item: "draft-chip" });
   });
 
+  it("lets no restart come while its files are half moved", async () => {
+    const book = await openStarted();
+    await finish(book, "draft-chip");
+    const button = [{ item: "ui-button", isAsked: true }];
+    const seen: unknown[] = [];
+    const inspect = () =>
+      book.inspectPreviews(button, ([preview]) => seen.push(preview?.change));
+    let isMoved = false;
+    duringChecks = async () => {
+      isMoved = existsSync(at("src/ui/chip.tsx"));
+      append("src/ui/button.css");
+      await inspect();
+      expect(seen).toEqual([]);
+    };
+    await act(book, { type: "approve", item: "draft-chip" });
+    expect(isMoved).toBe(true);
+    await inspect();
+    expect(seen).toMatchObject([{ file: "src/ui/button.css" }]);
+  });
+
   it("gives the marks back when somebody withdraws it in a fresh clone", async () => {
     const book = await openStarted();
     await finish(book, "ui-button");

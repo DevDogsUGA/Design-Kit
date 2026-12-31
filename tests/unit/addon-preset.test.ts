@@ -101,7 +101,7 @@ describe("the addon", () => {
   );
   it("answers only a studio on this computer", async () => {
     vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", "https://example.com");
-    await expect(previewHead(HEAD)).rejects.toThrow("loopback");
+    expect(() => previewHead(HEAD)).toThrow("loopback");
     expect(() => staticDirs()).toThrow("loopback");
   });
   it.each([
@@ -294,12 +294,30 @@ describe("builder adapter lookup", () => {
 });
 
 describe("experimental_devServer, viteFinal, and preview scripts", () => {
+  it("writes the preview head while the adapter is still starting", async () => {
+    vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
+    const server = openServer();
+    experimental_devServer(
+      { server, use() {} },
+      { presets: { apply: () => new Promise(() => {}) } },
+    );
+    try {
+      const head = await Promise.race([
+        previewHead(HEAD),
+        new Promise<null>((done) => setTimeout(() => done(null), 50)),
+      ]);
+      expect(head).toContain(PAGE_ATTRIBUTE);
+      expect(head).toContain(HEAD);
+    } finally {
+      server.emit("close");
+    }
+  });
   it("returns the config unchanged from viteFinal", () => {
     const config = { resolve: { extensions: [".web.ts", ".ts"] }, base: "/" };
     expect(viteFinal(config)).toBe(config);
   });
 
-  it("handles edits, props, own-header filtering, and review tokens in experimental_devServer", async () => {
+  it("handles edits, props, and review tokens in experimental_devServer", async () => {
     const appDir = mkdtempSync(join(tmpdir(), "design-kit-devserver-"));
     try {
       mkdirSync(join(appDir, "src"), { recursive: true });
@@ -411,10 +429,7 @@ export function changeDetectionAdapter() {
       ]);
       expect(found?.extensions).toContain(".tsx");
 
-      // Own-header request is not noted; preview request is noted.
-      expect(
-        (await call("/src/ignored.js", { "x-design-kit": "1" })).nextCalled,
-      ).toBe(true);
+      // The watcher only reports edits to files a preview loaded.
       expect((await call("/src/card.js")).nextCalled).toBe(true);
 
       const builderMod: unknown = await import(addressOfBuilder(builderPath));
@@ -473,16 +488,30 @@ export function changeDetectionAdapter() {
       });`,
       );
       vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
-      const begin = () => {
+      const begin = async () => {
+        let ready: Promise<string> | undefined;
         experimental_devServer(
-          { server: openServer(), use() {} },
+          {
+            server: openServer(),
+            use: (handler) => {
+              ready = new Promise<string>((end) =>
+                handler(
+                  requestOf(EDITS_PATH),
+                  { statusCode: 0, setHeader() {}, end },
+                  () => end(""),
+                ),
+              );
+            },
+          },
           { presets: { apply: async () => ({ builder }) } },
         );
         const config = viteFinal({ root, plugins: [] });
-        return resolveConfig(
+        const resolved = await resolveConfig(
           { ...config, configFile: false, cacheDir, optimizeDeps: {} },
           "serve",
         );
+        expect(JSON.parse((await ready) ?? "")).toEqual({ edits: [] });
+        return resolved;
       };
       const first = await begin();
       expect(first.optimizeDeps.force).toBe(true);
@@ -505,7 +534,7 @@ export function changeDetectionAdapter() {
       rmSync(root, { recursive: true, force: true });
     }
   });
-  it("asks for a restart after a package changed, and goes on", async () => {
+  it("leaves a package change to the review server", async () => {
     const appDir = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-dep-")));
     const write = (name: string, text: string) => {
       mkdirSync(dirname(join(appDir, name)), { recursive: true });
@@ -567,7 +596,8 @@ export function changeDetectionAdapter() {
           .filter((line) =>
             /^Design-Kit restart: .*"kind":"package"/.test(line),
           );
-      await vi.waitFor(() => expect(asked()).toHaveLength(1), 8000);
+      await new Promise((done) => setTimeout(done, 3500));
+      expect(asked()).toHaveLength(0);
       // Only the review server ends Storybook, and it knows what counts.
       expect(exit).not.toHaveBeenCalled();
       expect(await read(PREVIEW_FILES_PATH)).toMatchObject(nothing);
@@ -633,7 +663,7 @@ export function changeDetectionAdapter() {
       await vi.waitFor(() => expect(looks()).toBeGreaterThan(1));
       slow.emit("close");
       const timers = started.mock.results.map(({ value }) => value);
-      expect(timers.length).toBeGreaterThanOrEqual(3);
+      expect(timers.length).toBe(2);
       const ended = cleared.mock.calls.map(([timer]) => timer);
       for (const timer of timers) expect(ended).toContain(timer);
       await new Promise((done) => setTimeout(done, 100));

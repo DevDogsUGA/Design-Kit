@@ -25,8 +25,6 @@ const NO_ARGS = {};
 
 export interface Reports {
   report: (found: Report & { result: StoryResult }) => void;
-  /** Files of the item changed, so what came just before says nothing. */
-  takeBack: (item: Pick<ReviewItem, "id">) => void;
   /** Sends what waits. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
   failure: Failure | null;
@@ -64,7 +62,6 @@ export function useChecks(
       if (found.result.isAxeMissing) setAxeMissing(true);
       queue.add(found);
     },
-    takeBack: ({ id }: Pick<ReviewItem, "id">) => queue.takeBack(id),
     flush: () => queue.flush(),
   }));
   const { frames, ...checks } = useCheckRun(
@@ -112,7 +109,7 @@ function useCheckRun(
   { storybook, colorSchemes, devices, items }: ReviewProject,
   state: ReviewState | null,
   { run: storybookRun, isStarting }: StorybookState,
-  { report, takeBack }: Pick<Reports, "report" | "takeBack">,
+  { report }: Pick<Reports, "report">,
   asked: {
     list: readonly Asked[];
     set: Dispatch<SetStateAction<readonly Asked[]>>;
@@ -218,7 +215,6 @@ function useCheckRun(
               settle(variation.key, false);
             }}
             onMiss={() => settle(variation.key, true)}
-            onStale={() => takeBack(item)}
           />
         ))}
       </CheckFrames>
@@ -279,7 +275,6 @@ function CheckLane({
   variation: Variation;
   onResult: (result: StoryResult) => void;
   onMiss: () => void;
-  onStale: () => void;
 }) {
   /** A page that hangs is replaced, so the next story can still load. */
   const [page, setPage] = useState(0);

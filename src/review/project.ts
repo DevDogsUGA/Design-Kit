@@ -22,7 +22,6 @@ export interface StorybookState {
 
 /** The page sends the run of its previews with each action. */
 export const RUN_HEADER = "x-design-kit-run";
-export const PROOF_PAGE_HEADER = "x-design-kit-proof-page";
 
 /**
  * What the previews show. It comes with the review, because a review of one

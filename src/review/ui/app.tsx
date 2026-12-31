@@ -433,7 +433,7 @@ function Workspace({
 
   useRedirects(view, isOnSite);
   const { previews, show: showPreview } = usePreviews();
-  const { current, takeBackMarks } = useVariationReview(view, state, previews, {
+  const current = useVariationReview(view, state, previews, {
     isOn: isCovered,
     close: () => setDrawer(null),
   });
@@ -775,15 +775,6 @@ function Workspace({
               <Stage
                 {...{ view, item, review, current, edits, tool, compare }}
                 report={reports.report}
-                onStale={(changed) => {
-                  reports.takeBack(changed);
-                  void takeBackMarks({ edit: changed.id }).then((taken) => {
-                    if (taken.length > 0)
-                      say(
-                        `${changed.name} changed just after you approved a variation. Approve it again.`,
-                      );
-                  });
-                }}
                 show={showPreview}
                 full={{ isOn: isFull, set: setFull }}
                 onIsolate={isolate}

@@ -13,12 +13,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { InlineConfig } from "vite";
-import { readDesignKitConfig } from "../core/config";
-import { sha256 } from "../core/files";
 import { packageRoot } from "../core/package-root";
 import {
   EDIT_EVENT,
@@ -40,33 +38,22 @@ import {
   REVIEW_TOKEN_HEADER,
   REVIEW_TOKEN_VARIABLE,
 } from "../storybook/review-settings";
-import {
-  createEdits,
-  createSettingsCheck,
-  snapshotPaths,
-  type Edits,
-} from "./edits";
+import { createEdits } from "./edits";
 import { createInstalledPackages } from "./installed";
 import { createLoadedFiles, type LoadedFiles } from "./loaded";
 import {
   type Alias,
   createPreviewFiles,
   isOwnFile,
-  readBytes,
   readText,
-  type PreviewFiles,
 } from "./preview-files";
 import { listExtensions } from "../review/takeover";
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
 const FOLDER = "design-kit-preview";
-/** In a request of the addon itself, which is no request of a preview. */
-const OWN_HEADER = "x-design-kit";
 const REACT_HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
 /** Maximum time to wait for the builder to expose its change detection adapter. */
 const ADAPTER_TIMEOUT_MS = 30_000;
-/** An open preview must not keep a package for long after an install. */
-const PACKAGES_MS = 1000;
 /** Characters in the list of one page. A page with 10,000 files stays below. */
 const MAX_LOADS = 2_000_000;
 
@@ -137,11 +124,7 @@ interface Adapter {
 let channel: Channel | null = null;
 let extensions = listExtensions();
 let prepare: ReturnType<typeof preparePackages> | null = null;
-let following: Promise<{
-  edits: Edits;
-  files: PreviewFiles;
-  loaded: LoadedFiles;
-}> | null = null;
+let currentEdits: ReturnType<typeof createEdits> | null = null;
 
 export function experimental_serverChannel(own: Channel): Channel {
   channel = own;
@@ -165,7 +148,6 @@ function preparePackages(root: string) {
   let saved = !force;
   return {
     force,
-    installed,
     ready() {
       if (
         saved ||
@@ -203,17 +185,14 @@ export const staticDirs = (dirs: unknown[] = []): unknown[] =>
  * `String.replace`, so it must not contain `$&` or a similar text. That is why
  * the scripts are files.
  */
-export async function previewHead(
-  head: string | undefined,
-): Promise<string | undefined> {
+export function previewHead(head: string | undefined): string | undefined {
   const use = readUse();
   if (use.kind === "none") return head;
   // It runs after the page is read, and before every module of the page.
   const frame = `<script defer vite-ignore src="./${FOLDER}/frame.iife.js" data-origin="${escapeText(use.origin)}"></script>`;
   if (use.kind === "review") {
-    const page = await (await following)?.edits.open();
-    if (page !== null) prepare?.ready();
-    return `<script>performance.setResourceTimingBufferSize(100000)</script>\n${head ?? ""}\n${frame.replace(" src=", ` ${PAGE_ATTRIBUTE}="${page ?? 0}" src=`)}`;
+    const page = currentEdits?.page() ?? 0;
+    return `<script>performance.setResourceTimingBufferSize(100000)</script>\n${head ?? ""}\n${frame.replace(" src=", ` ${PAGE_ATTRIBUTE}="${page}" src=`)}`;
   }
   return [
     `<meta name="${BUNDLE_META}" content="${escapeText(use.origin)}">`,
@@ -240,19 +219,16 @@ export function experimental_devServer(
   app.server?.once("close", () => closing.abort());
   closing.signal.addEventListener("abort", stopWithReview());
   const root = process.cwd();
-  const start = snapshotPaths(root, performance.timeOrigin);
   const packages = preparePackages(root);
   prepare = packages;
-  following = followEdits(
-    options,
-    packages.installed,
-    createSettingsCheck(root),
-    start,
-    closing.signal,
-  );
+  currentEdits = null;
+  const following = followEdits(options, closing.signal);
   let found: Awaited<typeof following> | null = null;
   following.then(
-    (now) => (found = now),
+    (now) => {
+      found = now;
+      currentEdits = now.edits;
+    },
     // `EDITS_PATH` gives this error to `design-kit review`, which then stops.
     (error: unknown) => {
       if (closing.signal.aborted) return;
@@ -288,7 +264,7 @@ export function experimental_devServer(
     }
     if (pathname === EDITS_PATH) {
       const since = Number(searchParams.get("since"));
-      void following?.then(
+      void following.then(
         ({ edits }) => {
           packages.ready();
           sendJson(response, 200, { edits: edits.since(since) });
@@ -300,10 +276,8 @@ export function experimental_devServer(
       );
       return;
     }
-    if (request.headers[OWN_HEADER] === undefined) {
-      found?.files.note(request.url ?? "");
-      found?.loaded.ask(request.url ?? "");
-    }
+    found?.files.note(request.url ?? "");
+    found?.loaded.ask(request.url ?? "");
     next();
   });
   return app;
@@ -341,75 +315,19 @@ function parseJson(text: string): unknown {
   }
 }
 
-async function followEdits(
-  options: PresetOptions,
-  installed: ReturnType<typeof createInstalledPackages>,
-  settings: ReturnType<typeof createSettingsCheck>,
-  start: ReturnType<typeof snapshotPaths>,
-  signal: AbortSignal,
-) {
+async function followEdits(options: PresetOptions, signal: AbortSignal) {
   const adapter = await findAdapter(options, { signal });
   const { projectRoot, alias } = await adapter.getResolveConfig();
   const root = projectRoot ?? process.cwd();
   const aliases = Array.isArray(alias) ? alias.filter(isAlias) : [];
   const files = createPreviewFiles(root, () => aliases);
   const loaded = createLoadedFiles(root, files);
-  const separateFolders = readSeparateFolders(root);
-  const edits = createEdits({
-    ...{ root, files, separateFolders, installed, settings, start },
-    extensions: () => extensions,
-    tell: (edit) => channel?.emit(EDIT_EVENT, edit),
-    async ask(address, signal) {
-      try {
-        const response = await fetch(
-          `http://127.0.0.1:${options.port}${address}`,
-          {
-            headers: { [OWN_HEADER]: "1" },
-            signal,
-          },
-        );
-        if (response.ok) return await response.text();
-        const { status } = response;
-        await response.body?.cancel();
-        return { status };
-      } catch {
-        return null;
-      }
-    },
-    restart(reason, because, file, related) {
-      const paths = related ?? (file === undefined ? [] : [file]);
-      const state =
-        paths.length === 0
-          ? ""
-          : sha256(
-              JSON.stringify(
-                paths.toSorted().map((path) => {
-                  const bytes = readBytes(resolve(root, path));
-                  return [path, bytes === null ? null : sha256(bytes)];
-                }),
-              ),
-            );
-      // The addon never ends Storybook. Without `design-kit review`, nobody
-      // would start it again.
-      console.log(`Storybook has to start again. ${reason}`);
-      console.log(
-        `Design-Kit restart: ${JSON.stringify({ kind: because, file: file ?? null, state })}`,
-      );
-    },
-  });
+  const edits = createEdits(files, (edit) => channel?.emit(EDIT_EVENT, edit));
   adapter.onFileChange(({ kind, path }) => {
-    if (isOwnFile(path)) return;
+    if (signal.aborted || isOwnFile(path)) return;
     loaded.watch({ kind, file: path, at: Date.now() });
-    edits.report(kind, path);
+    edits.report(path);
   });
-  if (signal.aborted) edits.stop();
-  else {
-    const timer = setInterval(edits.lookAtPackages, PACKAGES_MS).unref();
-    signal.addEventListener("abort", () => {
-      clearInterval(timer);
-      edits.stop();
-    });
-  }
   return { edits, files, loaded };
 }
 
@@ -495,17 +413,6 @@ async function readProps(id: string): Promise<unknown> {
   const service = getService("core/docgen", { internal: true });
   const docgen = await service.commands.extractDocgen({ id });
   return docgen?.argTypes ?? {};
-}
-
-function readSeparateFolders(
-  root: string,
-): readonly (readonly [string, string])[] {
-  try {
-    const { paths } = readDesignKitConfig(root);
-    return [[paths.draft, paths.ui]];
-  } catch {
-    return [];
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

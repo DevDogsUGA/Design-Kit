@@ -20,7 +20,6 @@ const STORYBOOK_CHANNEL = "storybook-channel";
 export type FrameMessage =
   /** The frame's script runs, so it can take requests. */
   | { kind: "ready" }
-  | { kind: "proof-page"; page: number }
   /** Storybook's client runs, so it can take a story. */
   | { kind: "started" }
   | {
@@ -264,12 +263,6 @@ function readFrame(data: Record<string, unknown>): FrameMessage | null {
     case "ready":
     case "updated":
       return { kind: data.type };
-    case "proof-page": {
-      const { page } = data;
-      return typeof page === "number" && Number.isSafeInteger(page) && page >= 0
-        ? { kind: "proof-page", page }
-        : null;
-    }
     case "content": {
       const { rect } = data;
       if (!isRecord(rect)) return null;

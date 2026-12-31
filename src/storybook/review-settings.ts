@@ -25,8 +25,6 @@ export const BUNDLE_ORIGIN_VARIABLE = "DESIGN_KIT_BUNDLE_ORIGIN";
 export const OWN_ORIGIN = "own";
 /** The addon in `src/addon/preset.ts`, as an app writes it into its `addons`. */
 export const REVIEW_ADDON = "@devdogsuga/design-kit/storybook/preset";
-/** How long the addon waits for the builder before restarting Storybook. */
-export const WATCHER_WAIT_MS = 12_000;
 /** The name of the `meta` tag in the preview page of a bundle. */
 export const BUNDLE_META = "design-kit-bundle";
 

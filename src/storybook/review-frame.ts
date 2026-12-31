@@ -124,14 +124,7 @@ export function startReviewFrame(origin: string, source?: EditSource): void {
         break;
     }
   });
-  if (source) {
-    send({ type: "proof-page", page: source.page });
-    watchEdits(
-      source,
-      () => send({ type: "updated" }),
-      (page) => send({ type: "proof-page", page }),
-    );
-  }
+  if (source) watchEdits(source, () => send({ type: "updated" }));
   send({ type: "ready" });
 }
 
@@ -149,11 +142,7 @@ function addressOf(element: Element): string | null {
 const folderOf = (address: string) => new URL(".", address).href;
 
 /** Calls `onEdit` when this page has the old code of a file. */
-function watchEdits(
-  source: EditSource,
-  onEdit: () => void,
-  advance: (page: number) => void,
-) {
+function watchEdits(source: EditSource, onEdit: () => void) {
   let stale = false;
   const invalidate = () => {
     stale = true;
@@ -183,7 +172,6 @@ function watchEdits(
       invalidate();
     } else {
       for (const path of changed) pending.set(path, page);
-      advance(page);
     }
   }
   async function catchUp() {

@@ -38,7 +38,6 @@ export function Stage({
   edits,
   tool,
   report,
-  onStale,
   show,
   onPrepared,
   onIsolate,
@@ -53,8 +52,6 @@ export function Stage({
   edits: Edits;
   tool: Annotations;
   report: Reports["report"];
-  /** Files of the item changed after its previews had loaded them. */
-  onStale: (item: ReviewItem) => void;
   show: Show;
   onPrepared: (storyId: string, prepared: Prepared) => void;
   onIsolate: (frame: Frame) => void;
@@ -212,7 +209,6 @@ export function Stage({
                         ...{ result, run: result.run },
                       });
                   }}
-                  onStale={() => onStale(item)}
                 />
               </section>
             );

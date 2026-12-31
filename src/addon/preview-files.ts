@@ -70,14 +70,6 @@ export function readText(file: string): string | null {
   }
 }
 
-export function readBytes(file: string): Buffer | null {
-  try {
-    return readFileSync(file);
-  } catch {
-    return null;
-  }
-}
-
 /** Identifies a file state on disk, including inode and status change time. */
 export function stampOf(file: string): string | undefined {
   const found = statSync(file, { throwIfNoEntry: false });
@@ -88,9 +80,6 @@ export function stampOf(file: string): string | undefined {
 
 const isFile = (path: string): boolean =>
   statSync(path, { throwIfNoEntry: false })?.isFile() === true;
-
-const isDirectory = (path: string): boolean =>
-  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 
 function realPathOf(file: string): string | null {
   try {
@@ -160,23 +149,8 @@ export interface PreviewFiles {
   addressesOf: (file: string) => string[];
   /** The file at an address, and the files that it imports when it is a sheet. */
   sourcesOf: (address: string) => string[];
-  has: (file: string) => boolean;
-  /** Tracked file paths matching `file` (including via a symlink realpath). */
-  match: (file: string) => string[];
-  /** When a preview first asked for it, as in `Date.now()`. */
-  firstAskedAt: (file: string) => number;
-  /** When the first preview file was asked for, or 0 if none yet. */
-  earliestAskedAt: () => number;
-  /** The stamp of the file when a preview first asked for it. */
-  firstStampOf: (file: string) => string | undefined;
-  all: () => string[];
-  /** Existing folders targeted by configured aliases. */
-  aliasFolders: () => string[];
   /** A file of the previews contains the name of this file. */
   isNamed: (file: string) => boolean;
-  hasUnresolvedSheetImport: () => boolean;
-  /** Runs when a new address is noted for a file. */
-  onNote: (listen: (file: string, address: string) => void) => void;
 }
 
 export function createPreviewFiles(
@@ -188,21 +162,12 @@ export function createPreviewFiles(
   const addresses = new Map<string, Set<string>>();
   /** Maps pathKey(realpath) -> Set<pathKey(logicalFile)> for symlinked files. */
   const realLinks = new Map<string, Set<string>>();
-  const firstAsked = new Map<
-    string,
-    {
-      at: number;
-      stamp: string | undefined;
-    }
-  >();
   /** The files that a sheet imports, for the time of the sheet. */
   const imports = new Map<
     string,
-    { stamp: string | undefined; files: string[]; unresolved: boolean }
+    { stamp: string | undefined; files: string[] }
   >();
-  const noteListeners: ((file: string, address: string) => void)[] = [];
   const tsconfigTargets = createAliasFinder(root);
-  let earliest = 0;
 
   function linkRealPath(file: string, key: string) {
     const real = realPathOf(file);
@@ -212,18 +177,6 @@ export function createPreviewFiles(
     const set = realLinks.get(realKey) ?? new Set();
     set.add(key);
     realLinks.set(realKey, set);
-  }
-
-  function recordFirst(file: string): string {
-    const key = pathKey(file);
-    if (!display.has(key)) display.set(key, file);
-    linkRealPath(file, key);
-    if (firstAsked.has(key)) return key;
-    const at = Date.now();
-    if (earliest === 0) earliest = at;
-    const stamp = stampOf(file);
-    firstAsked.set(key, { at, stamp });
-    return key;
   }
 
   function keysFor(file: string): string[] {
@@ -339,28 +292,19 @@ export function createPreviewFiles(
           });
       }
     const own = new Set<string>();
-    let unresolved = [
-      ...text.matchAll(
-        /@(?:use|forward|import|require)\s+["']([a-z][a-z\d+.-]*):/gi,
-      ),
-    ].some(([, scheme]) => !/^(?:https?|data|sass|pkg)$/i.test(scheme ?? ""));
     for (const source of sources) {
-      if (source.isUnclear) {
-        unresolved = true;
+      if (
+        source.isUnclear ||
+        /^(?:https?:|data:|sass:|#|\/\/)/i.test(source.text)
+      )
         continue;
-      }
-      if (/^(?:https?:|data:|sass:|#|\/\/)/i.test(source.text)) continue;
       const found = find(source.text, sheet);
-      if (found === null) {
-        if (source.rule !== "asset") unresolved = true;
-        continue;
-      }
+      if (found === null) continue;
       const real = realPathOf(found);
       if (real !== null && !real.includes("/node_modules/")) own.add(real);
     }
     const names = [...own];
-    imports.set(key, { stamp, files: names, unresolved });
-    for (const file of names) recordFirst(file);
+    imports.set(key, { stamp, files: names });
     return names;
   }
 
@@ -394,26 +338,17 @@ export function createPreviewFiles(
     return found;
   }
 
-  function lookupFirst(file: string) {
-    for (const key of keysFor(file)) {
-      const entry = firstAsked.get(key);
-      if (entry !== undefined) return entry;
-    }
-    return undefined;
-  }
-
   return {
     note(address) {
       const file = fileAtAddress(root, address);
       if (file === null) return;
-      const key = recordFirst(file);
-      const clean = cleanAddress(address);
+      const key = pathKey(file);
+      display.set(key, file);
+      linkRealPath(file, key);
       const known = addresses.get(key) ?? new Set();
-      const isNewAddress = !known.has(clean);
-      addresses.set(key, known.add(clean));
-      // Record initial stamps of imported stylesheets when the parent loads.
+      addresses.set(key, known.add(cleanAddress(address)));
+      // Keep the paths of imported sheets, including a symlink's target.
       if (isSheet(file)) closureOf(file);
-      if (isNewAddress) for (const listen of noteListeners) listen(file, clean);
     },
     addressesOf(file) {
       const deps = imported();
@@ -430,40 +365,6 @@ export function createPreviewFiles(
       if (file === null) return [];
       return isSheet(file) ? [file, ...closureOf(file)] : [file];
     },
-    has(file) {
-      const deps = imported();
-      return keysFor(file).some((key) => addresses.has(key) || deps.has(key));
-    },
-    match(file) {
-      const deps = imported();
-      const matched: string[] = [];
-      for (const key of keysFor(file)) {
-        if (!addresses.has(key) && !deps.has(key)) continue;
-        const shown = display.get(key);
-        if (shown !== undefined) matched.push(shown);
-      }
-      return matched;
-    },
-    firstAskedAt: (file) => lookupFirst(file)?.at ?? 0,
-    earliestAskedAt: () => earliest,
-    firstStampOf: (file) => lookupFirst(file)?.stamp,
-    all() {
-      const keys = new Set([...addresses.keys(), ...imported().keys()]);
-      return [...keys].flatMap((key) => {
-        const shown = display.get(key);
-        return shown !== undefined ? [shown] : [];
-      });
-    },
-    aliasFolders() {
-      const folders = new Map<string, string>();
-      for (const { replacement } of aliases()) {
-        const target = isAbsolute(replacement)
-          ? pathOf(replacement)
-          : pathOf(root, replacement);
-        if (isDirectory(target)) folders.set(pathKey(target), target);
-      }
-      return [...folders.values()];
-    },
     isNamed(file) {
       const name = basename(file);
       return [...addresses.keys()].some((key) => {
@@ -471,19 +372,8 @@ export function createPreviewFiles(
         return shown !== undefined && readText(shown)?.includes(name) === true;
       });
     },
-    hasUnresolvedSheetImport() {
-      imported();
-      return [...imports.values()].some(({ unresolved }) => unresolved);
-    },
-    onNote(listen) {
-      noteListeners.push(listen);
-    },
   };
 }
-
-/** A path from the folder of the app, for the rule in `takeover.ts`. */
-export const fromRoot = (root: string, file: string): string =>
-  toPosixPath(relative(root, file));
 
 function readManifest(file: string): Record<string, unknown> {
   try {
@@ -499,3 +389,6 @@ function readManifest(file: string): Record<string, unknown> {
   }
   return {};
 }
+
+export const fromRoot = (root: string, file: string): string =>
+  toPosixPath(relative(root, file));
