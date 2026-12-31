@@ -531,6 +531,8 @@ try {
         new URL(response.url()).pathname === "/_design-kit/storybook";
       return isAnswer ? response.json().catch(() => null) : null;
     };
+    // A Storybook that starts now can already have the change.
+    while ((await readRun()).isStarting) await page.waitForTimeout(300);
     const { run } = await readRun();
     const heard = page.waitForResponse(
       async (response) => {
@@ -1580,6 +1582,7 @@ try {
   );
 
   // An edited story can show something else, so it opens an approved item.
+  const { run: runOfStory } = await readRun();
   writeFileSync(
     join(app, sidebarStories),
     files[sidebarStories].replace("Hard to read", "Still hard to read"),
@@ -1598,6 +1601,7 @@ try {
   await panel.getByRole("link", { name: "Show details" }).click();
   await at("/review/approval-sidebar/approve");
   check("The other steps say what opened an approved item again", true);
+  await laterThan(runOfStory);
 
   // New source drops results. A preview on screen checks it again, but not with
   // edited props.
