@@ -355,7 +355,17 @@ try {
     () => devtools.send("HeapProfiler.collectGarbage").catch(() => {}),
     10_000,
   ).unref();
+  /** When the studio heard that Storybook starts. */
+  const startingAt = [];
+  /** A preview can lose its Storybook while it loads. No other time is fine. */
+  const lostModules = [];
   page.on("pageerror", (error) => {
+    if (
+      error.message.startsWith("Failed to fetch dynamically imported module")
+    ) {
+      lostModules.push({ at: Date.now(), text: error.message });
+      return;
+    }
     // Storybook ends while its old preview reads the list of stories, or while
     // the Vite client of that preview connects. The studio opens it again.
     const isOldPreview =
@@ -378,6 +388,10 @@ try {
   });
   page.on("response", async (response) => {
     if (!response.url().startsWith(origin)) return;
+    if (new URL(response.url()).pathname === "/_design-kit/storybook") {
+      const storybook = await response.json().catch(() => null);
+      if (storybook?.isStarting) startingAt.push(Date.now());
+    }
     if (response.request().method() === "POST" && response.ok()) {
       const answer = await response.json().catch(() => null);
       if (answer?.ok === false)
@@ -1759,17 +1773,23 @@ try {
   check("The next click approves the new version", true);
 
   // Vite's hot updates come late, and the reviewer presses A all the time.
-  /** Without a text for a preview that a restart takes away meanwhile. */
-  const currentTexts = () =>
-    Promise.all(
+  /**
+   * The texts on the canvas, without one for a preview that a restart takes away
+   * meanwhile. Pages that nobody sees run the refused checks again.
+   */
+  const currentTexts = async () => {
+    const texts = await Promise.all(
       page
         .frames()
         .filter((frame) => frame.url().includes("/iframe.html"))
         .map(async (frame) => {
           const read = async () => {
             const element = await frame.frameElement();
-            const isOld = await element.evaluate((node) => node.inert);
-            return isOld ? null : frame.locator("#storybook-root").innerText();
+            const place = await element.evaluate((node) =>
+              node.closest(".checkFrames") ? "hidden" : node.inert && "old",
+            );
+            if (place === "hidden") return undefined;
+            return place ? null : frame.locator("#storybook-root").innerText();
           };
           return read().catch((error) => {
             if (frame.isDetached()) return null;
@@ -1777,6 +1797,8 @@ try {
           });
         }),
     );
+    return texts.filter((text) => text !== undefined);
+  };
   let isHeld = false;
   const heldUpdates = [];
   await page.routeWebSocket(/.*/, (socket) => {
@@ -2211,6 +2233,10 @@ try {
     found.length === 0,
     [...new Set(found)].join("\n      "),
   );
+  const isNearRestart = ({ at }) =>
+    startingAt.some((time) => Math.abs(time - at) < 2000);
+  for (const lost of lostModules)
+    if (!isNearRestart(lost)) errors.push(lost.text);
   check("No errors in the studio", errors.length === 0, errors.join(" | "));
 } catch (error) {
   check("The check ran to the end", false, error.stack);
