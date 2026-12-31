@@ -15,9 +15,10 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { sha256 } from "../core/files";
 import { toPosixPath } from "../core/stories";
+import { findPackageFolder } from "../core/theme-files";
 import { REVIEW_CACHE } from "../storybook/review-settings";
 import type { StartFiles } from "./item-files";
-import { isRecord, readRecord } from "./values";
+import { isRecord, readList, readRecord } from "./values";
 
 export interface PreparedPackages {
   /** Compares these files with the ones of the last start that worked. */
@@ -49,18 +50,25 @@ export function createPreparedPackages(appDir: string): PreparedPackages {
       last = now;
       const before = readStamps(file);
       if (before === null || before.installed !== now.installed) return true;
+      const changed = Object.keys({
+        ...before.workspace,
+        ...now.workspace,
+      }).filter((key) => before.workspace[key] !== now.workspace[key]);
+      if (changed.length === 0) return false;
+      const isAppChanged = changed.includes("");
+      const isOtherChanged = changed.some((key) => key !== "");
       const sources = readSources(cache);
-      const counted =
-        sources === null
-          ? Object.keys({ ...before.workspace, ...now.workspace }).filter(
-              (key) => key !== "",
-            )
-          : sources
-              .filter((source) => !isInstalled(source))
-              .flatMap((source) => packageOf(source) ?? [])
-              .map((folder) => keyOf(app, folder));
-      return counted.some(
-        (key) => before.workspace[key] !== now.workspace[key],
+      if (sources === null) return isOtherChanged;
+      const isWorkspace = (path: string) =>
+        !isInstalled(path) && packageOf(path) !== null;
+      const own = sources.filter(isWorkspace);
+      const isApp = (path: string) => packageOf(path) === app;
+      if (isAppChanged && own.some(isApp)) return true;
+      // A value that the bundler put in place leaves no trace in a map. So one
+      // workspace package in a copy counts for all of them.
+      return (
+        isOtherChanged &&
+        (own.length > 0 || canReachWorkspace(sources, isWorkspace))
       );
     },
     save() {
@@ -138,7 +146,49 @@ function readStamps(file: string): Stamps | null {
   return workspace && { installed: value.installed, workspace };
 }
 
-/** The files that Vite has a copy of. Null when nobody finds its list. */
+/**
+ * True when an installed package behind a copy depends on a workspace package, at
+ * any depth. A map does not name a file of which the copy has only a value.
+ */
+function canReachWorkspace(
+  sources: readonly string[],
+  isWorkspace: (path: string) => boolean,
+): boolean {
+  const manifests = new Set(sources.flatMap((one) => manifestOf(one) ?? []));
+  // A set also visits what the loop adds.
+  for (const manifest of manifests) {
+    const content = readJson(manifest);
+    if (!isRecord(content)) continue;
+    const names = [
+      content.dependencies,
+      content.peerDependencies,
+      content.optionalDependencies,
+    ].flatMap((list) => (isRecord(list) ? Object.keys(list) : []));
+    for (const name of names) {
+      const folder = findPackageFolder(manifest, name);
+      const found = folder && realPathOf(join(folder, "package.json"));
+      if (!found) continue;
+      if (isWorkspace(found)) return true;
+      manifests.add(found);
+    }
+  }
+  return false;
+}
+
+/** The `package.json` of the installed package that has the file. */
+function manifestOf(file: string): string | null {
+  const parts = file.split(sep);
+  const at = parts.lastIndexOf("node_modules") + 1;
+  const name = parts[at];
+  if (at === 0 || name === undefined) return null;
+  const end = at + (name.startsWith("@") ? 2 : 1);
+  return [...parts.slice(0, end), "package.json"].join(sep);
+}
+
+/**
+ * The files that Vite has a copy of, from its list and from the map next to each
+ * copy. Null when nobody finds the list, or when a map does not say it.
+ */
 function readSources(cache: string): string[] | null {
   const lists = [
     // The folder that `createStorybookMain` gives to Vite.
@@ -150,15 +200,59 @@ function readSources(cache: string): string[] | null {
   ].flatMap((folder) => {
     const list = readJson(join(folder, LIST));
     if (!isRecord(list) || !isRecord(list.optimized)) return [];
+    const entries = Object.values(list.optimized).flatMap((entry) =>
+      isRecord(entry) && typeof entry.src === "string" ? [entry.src] : [],
+    );
+    const mapped = readMaps(folder);
     return [
-      Object.values(list.optimized).flatMap((entry) => {
-        if (!isRecord(entry) || typeof entry.src !== "string") return [];
-        const source = resolve(folder, entry.src);
-        return [realPathOf(source) ?? source];
-      }),
+      mapped &&
+        [...new Set([...entries, ...mapped])].map((path) => {
+          const source = resolve(folder, path);
+          return realPathOf(source) ?? source;
+        }),
     ];
   });
-  return lists.length === 0 ? null : lists.flat();
+  if (lists.length === 0) return null;
+  const known = lists.flatMap((list) => (list === null ? [] : [list]));
+  return known.length < lists.length ? null : known.flat();
+}
+
+/** Every line of a copy that only passes on what another copy has. */
+const PASSES_ON =
+  /^(import .+ from "\.\/[^"]+";|import "\.\/[^"]+";|export (default \w+\(\)|\{[^{}]*\}( from "\.\/[^"]+")?|\* from "\.\/[^"]+");|)$/;
+
+/** Paths from the folder. Null when a copy with code of its own has no map. */
+function readMaps(folder: string): string[] | null {
+  const found: string[] = [];
+  for (const name of namesIn(folder)) {
+    if (!/\.[cm]?js$/.test(name)) continue;
+    const map = readJson(join(folder, `${name}.map`));
+    const sources = isRecord(map)
+      ? readList(map.sources, (one) => (typeof one === "string" ? one : null))
+      : null;
+    if (sources) found.push(...sources);
+    else if (!passesOn(join(folder, name))) return null;
+  }
+  return found;
+}
+
+/** Vite writes no map for such a copy. */
+function passesOn(copy: string): boolean {
+  try {
+    return readFileSync(copy, "utf8")
+      .split("\n")
+      .every((line) => PASSES_ON.test(line));
+  } catch {
+    return false;
+  }
+}
+
+function namesIn(folder: string): string[] {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
 }
 
 function foldersIn(folder: string): string[] {
