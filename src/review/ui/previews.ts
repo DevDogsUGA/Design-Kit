@@ -32,6 +32,13 @@ export function usePreviews(): { previews: Previews; show: Show } {
 }
 
 /**
+ * The previews of the Storybook that runs now. Those of an earlier run can still
+ * be in the list for a moment after a restart.
+ */
+export const previewsOf = (previews: Previews, run: number): Previews =>
+  new Map([...previews].filter(([, preview]) => preview.run === run));
+
+/**
  * "seen" when a page that opened for this code has rendered the variation. The
  * code also changes with the size of the device.
  */
@@ -52,12 +59,12 @@ export function sightOf(
 }
 
 /**
- * A click on a variation that waits for its preview, with the code and the
- * source of its moment. Either can change before the preview shows.
+ * A click waits for the code, source and Storybook run the reviewer had open.
  */
 export interface Picked extends Pick<ItemReview, "code" | "source"> {
   item: string;
   key: VariationKey;
+  run: number;
 }
 
 /**
@@ -70,6 +77,7 @@ export function settlePicks({
   review,
   shown,
   previews,
+  run,
 }: {
   picks: readonly Picked[];
   item: Pick<ReviewItem, "id" | "name">;
@@ -77,6 +85,7 @@ export function settlePicks({
   /** The variations on screen. */
   shown: readonly Variation[];
   previews: Previews;
+  run: number;
 }): { waiting: Picked[]; ready: Variation[]; reason: string | null } {
   const waiting: Picked[] = [];
   const ready: Variation[] = [];
@@ -85,6 +94,11 @@ export function settlePicks({
     const found = review.variations.find(({ key }) => key === pick.key);
     // The reviewer went on to another item, or another studio approved this.
     if (pick.item !== item.id || !found || found.isApproved) continue;
+    if (run !== pick.run) {
+      reason =
+        "Storybook restarted before its preview showed. Look at it, then click again.";
+      continue;
+    }
     if (review.code !== pick.code) {
       reason = `${item.name} changed before its preview showed. Look at it, then click again.`;
       continue;

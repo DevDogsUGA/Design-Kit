@@ -8,6 +8,7 @@ import type {
   ItemStatus,
   ReviewState,
   Variation,
+  StudioAction,
   VariationKey,
 } from "../../src/review/contract";
 import type { ReviewItem } from "../../src/review/items";
@@ -15,9 +16,15 @@ import { mergeDevices } from "../../src/review/project";
 import { createReview, EMPTY_REVIEW } from "../../src/review/rules";
 import {
   ApprovalNote,
+  ApproveButton,
+  refusedApproval,
+  ApproveStep,
   PromotionNote,
   WithdrawalNote,
 } from "../../src/review/ui/approve";
+import { StudioContext, type Studio } from "../../src/review/ui/context";
+import { createActionQueue } from "../../src/review/ui/data";
+import { ReviewPanel } from "../../src/review/ui/review-panel";
 import { mcpSettings } from "../../src/review/ui/feedback";
 import {
   evenSplit,
@@ -34,6 +41,7 @@ import {
   searchCommands,
 } from "../../src/review/ui/palette-search";
 import {
+  previewsOf,
   settlePicks,
   type ShownPreview,
   sightOf,
@@ -247,6 +255,7 @@ describe("what the previews show", () => {
     storyId: "tag--plain",
     code: "now",
     hasRendered: true,
+    run: 0,
     ...more,
   });
   const sight = (...found: ShownPreview[]) =>
@@ -262,6 +271,13 @@ describe("what the previews show", () => {
     // Another phone width gives the item another code.
     expect(sight(preview({ code: "before" }))).toBe("loading");
     expect(sight(preview({ code: null }))).toBe("loading");
+  });
+  it("counts no preview of an earlier Storybook", () => {
+    const previews = new Map([
+      ["old", preview()],
+      ["new", preview({ run: 1 })],
+    ]);
+    expect([...previewsOf(previews, 1).keys()]).toEqual(["new"]);
   });
   it("does not mix up items or variations", () => {
     expect(sight(preview({ item: "chip" }))).toBe("loading");
@@ -284,10 +300,13 @@ describe("what the previews show", () => {
     isShown = true,
     isApproved = false,
     found = [preview()],
+    pickedRun = 0,
+    run = 0,
   }) {
     const mine = { ...variation, isApproved };
     const { waiting, ready, reason } = settlePicks({
-      picks: [{ item: "tag", key, code, source }],
+      picks: [{ item: "tag", key, code, source, run: pickedRun }],
+      run,
       item: { id: "tag", name: "Tag" },
       review: review("ready", { source: "later", variations: [mine] }),
       shown: isShown ? [mine] : [],
@@ -309,6 +328,14 @@ describe("what the previews show", () => {
       dropped("Tag changed"),
     );
     expect(settle({ isShown: false })).toEqual(dropped("left the screen"));
+  });
+  it("drops a variation click when Storybook starts again", () => {
+    const dropped = [0, 0, expect.stringContaining("click again")];
+    expect(settle({ run: 1, found: [] })).toEqual(dropped);
+    expect(settle({ run: 1, found: [preview({ run: 1 })] })).toEqual(dropped);
+    expect(
+      settle({ run: 1, pickedRun: 1, found: [preview({ run: 1 })] }),
+    ).toEqual([0, 1, null]);
   });
   it("drops a click when a decision changed after it", () => {
     // The decision gives the item another source and the same code.
@@ -796,4 +823,226 @@ it("writes the MCP settings for the command of a package manager", () => {
   expect(mcpSettings("pnpm exec design-kit mcp")).toContain(
     '"args": ["exec", "design-kit", "mcp"]',
   );
+});
+
+describe("Approve while Storybook starts again", () => {
+  const item: ReviewItem = {
+    id: "ui-button",
+    name: "Button",
+    kind: "component",
+    group: "UI components",
+    file: "src/components/ui/button.stories.tsx",
+    otherFiles: [],
+    status: "proposed",
+    isBuilt: true,
+    versions: [],
+    stories: [{ id: "ui-button--default", name: "Default", slug: "default" }],
+  };
+  const review: ItemReview = {
+    status: "ready",
+    code: "c1",
+    source: "s1",
+    decisions: [],
+    earlierMoves: [],
+    uses: [],
+    usedBy: [],
+    changes: [],
+    variations: [
+      {
+        key: "default/desktop/light" as VariationKey,
+        story: "default",
+        device: "desktop",
+        theme: "light",
+        isApproved: true,
+        issues: [],
+      },
+    ],
+    missing: [],
+    approval: null,
+    promoted: null,
+  };
+  const state: ReviewState = {
+    revision: 1,
+    hasAgent: false,
+    reviewer: "Ada",
+    project: {
+      colorSchemes: ["light"],
+      devices: mergeDevices(),
+      items: [item],
+    },
+    items: { "ui-button": review },
+    designs: [],
+    decisions: [],
+    changes: [],
+    comments: [],
+    approving: null,
+    problems: [],
+  };
+  function makeStudio(isStarting: boolean): Studio {
+    return {
+      project: {
+        name: "app",
+        ...state.project,
+        storybook: "http://127.0.0.1:6006",
+        mcpCommand: "npx design-kit mcp",
+      },
+      storybook: { run: 1, isStarting },
+      state,
+      act: async () => ({ ok: true, state }),
+      links: {
+        library: () => "/library/ui-button",
+        review: () => "/review/ui-button",
+        site: () => "/site",
+        siteStart: "/site",
+      },
+      site: { state: null, pages: [], error: null, start: () => {} },
+    };
+  }
+
+  it("disables Approve and says why while Storybook starts again", () => {
+    const startingHtml = renderToStaticMarkup(
+      createElement(
+        StudioContext,
+        { value: makeStudio(true) },
+        createElement(ReviewPanel, {
+          item,
+          step: "approve",
+          review,
+          state,
+          variations: null,
+          checks: { progress: null, missed: null, start: () => {} },
+          reports: {
+            report: () => {},
+            flush: async () => null,
+            failure: null,
+            isAxeMissing: false,
+          },
+          approval: null,
+          tool: {
+            isInspecting: false,
+            toggleInspect: () => {},
+            isPaused: false,
+            setPaused: () => {},
+            picked: null,
+            anchor: { current: null },
+            click: () => {},
+            lose: () => {},
+            pick: () => {},
+            chooseSubject: () => {},
+            draft: { text: "", severity: "blocking" },
+            setDraft: () => {},
+            save: () => {},
+            isSaving: false,
+            failure: null,
+            cancel: () => {},
+            hasPins: false,
+            setPins: () => {},
+            revealing: { current: null },
+            focused: null,
+            opened: 0,
+            takesFocus: { current: false },
+            open: () => {},
+            canShow: () => false,
+            show: () => {},
+            escape: () => {},
+          },
+          onSent: () => {},
+          onApprove: () => {},
+        }),
+      ),
+    );
+    expect(startingHtml).toContain("Storybook is starting again.");
+    expect(startingHtml).toMatch(
+      /<button[^>]*disabled=""[^>]*>.*Approve<\/button>/,
+    );
+
+    const readyHtml = renderToStaticMarkup(
+      createElement(
+        StudioContext,
+        { value: makeStudio(false) },
+        createElement(ApproveButton, {
+          item,
+          review,
+          approval: null,
+          onApprove: () => {},
+        }),
+      ),
+    );
+    expect(readyHtml).not.toContain('disabled=""');
+    const stepHtml = renderToStaticMarkup(
+      createElement(
+        StudioContext,
+        { value: makeStudio(true) },
+        createElement(ApproveStep, { item, review, approval: null }),
+      ),
+    );
+    expect(stepHtml).toContain("Storybook is starting again.");
+  });
+
+  it("opens the dialog again only for the Storybook that the reviewer saw", () => {
+    const failure = { error: "Approve would change more.", hasOtherPlan: true };
+    expect(
+      refusedApproval("ui-button", failure, { askedAt: 0, now: 0 }),
+    ).toMatchObject({ hasOtherPlan: true, failure });
+    const late = refusedApproval("ui-button", failure, { askedAt: 0, now: 1 });
+    expect(late.hasOtherPlan).toBe(false);
+    expect(late.failure?.error).toContain("Storybook started again after");
+    // Another reason keeps its own text.
+    const other = { error: "A check failed." };
+    expect(
+      refusedApproval("ui-button", other, { askedAt: 0, now: 1 }).failure,
+    ).toEqual(other);
+  });
+
+  it("keeps the preview run of an approval sent after checks finish", async () => {
+    const approve = {
+      type: "approve",
+      item: "ui-button",
+      source: "s1",
+      plan: "p1",
+    } satisfies StudioAction;
+    const queue = createActionQueue(
+      () => 1,
+      async (_, run) => run,
+    );
+    expect(await queue(approve, 0)).toBe(0);
+  });
+
+  it("stamps queued actions with the run at click time instead of when the previous action ends", async () => {
+    let currentRun: number | null = 0;
+    const sent: { type: string; run: number | null }[] = [];
+    let releaseFirst!: () => void;
+    const firstDone = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const enqueue = createActionQueue(
+      () => currentRun,
+      async (action, run) => {
+        sent.push({ type: action.type, run });
+        if (sent.length === 1) await firstDone;
+        return run;
+      },
+    );
+    const first = enqueue({
+      type: "mark-variations",
+      item: "ui-button",
+      source: "s1",
+      variations: ["default/desktop/light" as VariationKey],
+      isApproved: true,
+    });
+    const second = enqueue({
+      type: "approve",
+      item: "ui-button",
+      source: "s1",
+      plan: "p1",
+    });
+    // Storybook restarts while the first action is still in flight.
+    currentRun = 1;
+    releaseFirst();
+    await Promise.all([first, second]);
+    expect(sent).toEqual([
+      { type: "mark-variations", run: 0 },
+      { type: "approve", run: 0 },
+    ]);
+  });
 });

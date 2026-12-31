@@ -125,7 +125,21 @@ async function host() {
   await once(server, "listening");
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
+/** `design-kit review` starts Storybook again. No review server runs here. */
 async function storybook(port, origin, more = {}) {
+  let current = await startStorybook(port, origin, more);
+  return {
+    url: current.url,
+    async restart() {
+      await current.stop();
+      current = await startStorybook(port, origin, more);
+    },
+    stop: () => current.stop(),
+    /** Says why a request got no answer. */
+    describe: () => current.describe(),
+  };
+}
+async function startStorybook(port, origin, more) {
   const env = { ...process.env, STORYBOOK_DISABLE_TELEMETRY: "1", ...more };
   if (origin) env.DESIGN_KIT_REVIEW_ORIGIN = origin;
   const child = spawn(
@@ -147,6 +161,14 @@ async function storybook(port, origin, more = {}) {
     if ((await fetch(url + "/index.json").catch(() => null))?.ok)
       return {
         url,
+        describe() {
+          const { exitCode, signalCode } = child;
+          const state =
+            exitCode === null && signalCode === null
+              ? "Storybook still runs."
+              : `Storybook ended with ${exitCode ?? signalCode}.`;
+          return `${state} Its last output:\n${output.slice(-3000)}`;
+        },
         async stop() {
           process.kill(-child.pid, "SIGKILL");
           await once(child, "exit");
@@ -349,32 +371,53 @@ try {
     `${own} for its own two, ${counts.join()} for the neighbor`,
   );
 
+  // The review server asks for this list.
+  const readReport = async () =>
+    (await fetch(`${linked.url}/__design-kit/files`)).json();
+  const wordFile = neighborPath("spike-word/index.ts");
+  const neighborStories = ({ files }) =>
+    files.find((entry) => entry.file === wordFile && entry.stories)?.stories;
+  const whileOpen = await readReport();
+  await neighbor.page.close();
+  await sleep(500);
+  const whenGone = await readReport();
+  check(
+    "The addon names the files of a page, also when the page is gone",
+    neighborStories(whileOpen)?.join() === "spike-other--word" &&
+      neighborStories(whenGone)?.join() === "spike-other--word" &&
+      !whenGone.files.some(({ stories }) => stories === null),
+    `${neighborStories(whileOpen)}, then ${neighborStories(whenGone)}`,
+  );
+
   // A new file takes over the import of a file that does not change.
   const takeOver = neighborPath("spike-word.ts");
   const wordOf = async ({ frame }) =>
     (await frame.locator(".p-2").innerText()).trim();
-  const openWord = async (url) => {
-    const opened = await open(studio.origin, url, "spike-other--word");
+  const openWord = async (app) => {
+    const opened = await open(studio.origin, app.url, "spike-other--word");
     await opened.frame.locator(".p-2").waitFor();
     return opened;
   };
-  const updatesBefore = await updates(neighbor);
   writeFileSync(takeOver, 'export const word = "Taken over";\n');
-  await neighbor.page.waitForFunction(
-    (before) =>
-      window.messages.filter(({ type }) => type === "updated").length > before,
-    updatesBefore,
+  await sleep(1500);
+  const { events } = await readReport();
+  check(
+    "The addon says that a file was added",
+    events.some(({ kind, file }) => kind === "add" && file === takeOver),
   );
-  const taken = await openWord(linked.url);
+  await linked.restart();
+  const taken = await openWord(linked);
   const takenWord = await wordOf(taken);
   rmSync(takeOver);
-  await taken.page.waitForFunction(() =>
-    window.messages.some(({ type }) => type === "updated"),
-  );
-  const givenBack = await openWord(linked.url);
+  await linked.restart();
+  const givenBack = await openWord(linked);
+  // The studio opens each page again after a restart.
+  const rowAgain = await open(studio.origin, linked.url, "spike--row");
+  await rowAgain.frame.getByText("Hack night").waitFor();
+  await sleep(1500);
   const givenWord = await wordOf(givenBack);
   check(
-    "A new page follows a file that takes over an import, and its removal",
+    "After a restart, a page follows a file that takes over an import, and its removal",
     takenWord === "Taken over" && givenWord === "Next door",
     `${takenWord}, then ${givenWord}`,
   );
@@ -385,10 +428,10 @@ try {
   await sleep(1500);
   check(
     "Files that a page did not load leave it alone",
-    (await updates(givenBack)) === 0 && (await updates(row)) === own + 1,
-    `${await updates(givenBack)} and ${(await updates(row)) - own} updates`,
+    (await updates(givenBack)) === 0 && (await updates(rowAgain)) === 1,
+    `${await updates(givenBack)} and ${await updates(rowAgain)} updates`,
   );
-  for (const { page } of [neighbor, taken, givenBack]) await page.close();
+  for (const { page } of [taken, givenBack, rowAgain]) await page.close();
 
   const axe = async (story) => {
     const { page, send, next } = await open(studio.origin, linked.url, story, {
@@ -457,11 +500,19 @@ try {
         1,
   );
   if (plain.url) {
-    const html = await (await fetch(plain.url + "/iframe.html")).text();
-    check(
-      "No script without the variable",
-      !html.includes("design-kit-review"),
-    );
+    try {
+      const html = await (await fetch(plain.url + "/iframe.html")).text();
+      check(
+        "No script without the variable",
+        !html.includes("design-kit-review"),
+      );
+    } catch (error) {
+      check(
+        "No script without the variable",
+        false,
+        `${error.message}: ${error.cause}. ${plain.describe()}`,
+      );
+    }
   } else
     check(
       "Storybook without the variable starts",
@@ -476,46 +527,19 @@ try {
     CHOKIDAR_USEPOLLING: "1",
     CHOKIDAR_INTERVAL: "8000",
   });
-  const early = await open(studio.origin, late.url, "spike--row");
-  await early.frame.getByText("Hack night").waitFor();
-  await sleep(1500);
-  const words = [await wordOf(await openWord(late.url))];
+  const atStart = await openWord(late);
+  const words = [await wordOf(atStart)];
+  await atStart.page.close();
   writeFileSync(takeOver, 'export const word = "Taken over";\n');
-  words.push(await wordOf(await openWord(late.url)));
-  rmSync(takeOver);
-  words.push(await wordOf(await openWord(late.url)));
-  // The watcher sees this edit at some point, and looks again 8 seconds later.
-  // So it does not look during the next edit.
-  writeFileSync(join(app, file), component.replace("Hack night", "Next night"));
-  await early.frame.getByText("Next night").waitFor({ timeout: 20_000 });
-  await sleep(300);
-  const known = await updates(early);
   writeFileSync(join(app, file), component.replace("Hack night", "Late night"));
+  await late.restart();
+  words.push(await wordOf(await openWord(late)));
   const after = await open(studio.origin, late.url, "spike--row");
   const title = await after.frame.getByRole("heading").innerText();
-  const oldTitle = await early.frame.getByRole("heading").innerText();
-  await early.page.waitForFunction(
-    (known) =>
-      window.messages.filter(({ type }) => type === "updated").length > known,
-    known,
-  );
-  await after.page.waitForFunction(() =>
-    window.events.some(({ type }) => type === "storyHotUpdated"),
-  );
-  await sleep(300);
   check(
-    "A new page has the new code before Vite's watcher sees the edit",
-    title === "Late night" && oldTitle === "Next night",
-    `${title}, while the old page has ${oldTitle}`,
-  );
-  check(
-    "A new page follows an added and a deleted file before Vite sees them",
-    words.join() === "Next door,Taken over,Next door",
-    words.join(),
-  );
-  check(
-    "The late hot update makes only the old page old",
-    (await updates(after)) === 0,
+    "A restart shows files that the watcher of Vite has not seen yet",
+    words.join() === "Next door,Taken over" && title === "Late night",
+    `${words.join()}, ${title}`,
   );
 } catch (error) {
   check("The check ran to the end", false, error.stack);

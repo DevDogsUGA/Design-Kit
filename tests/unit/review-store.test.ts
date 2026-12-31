@@ -186,6 +186,7 @@ const full: SavedReview = {
   },
   waived: { button: { rules: [{ story: "default", rule: "region" }], at: 1 } },
   ended: { button: { approvedAt: "2026-01-01", reason: "x" } },
+  lists: { a1: { "src/app.css": "hash" } },
 };
 
 describe("the review store", () => {

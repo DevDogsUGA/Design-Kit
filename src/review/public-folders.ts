@@ -2,6 +2,7 @@
  * Finds the public folders of an app in a commit, and the address of each file in
  * them. It reads the configs as text, because nobody trusts their code.
  */
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type * as TsMorph from "ts-morph";
 import { nodesIn } from "../core/bindings";
@@ -12,6 +13,7 @@ import {
   toPosixPath,
 } from "../core/stories";
 import { type CommitFiles, isInside } from "./commit-files";
+import { changesNoPreview } from "./no-preview-files";
 
 type Ts = typeof TsMorph.ts;
 type Node = TsMorph.ts.Node;
@@ -67,8 +69,62 @@ export function listPublicFiles(
   return byAddress;
 }
 
+/** The same files as they are on the disk now, with their real folders. */
+export function listPublicFilesOnDisk(root: string, appDir: string): string[] {
+  const configs = [appDir, join(appDir, ".storybook")].flatMap((folder) =>
+    namesIn(folder).map((name) => join(folder, name)),
+  );
+  const found = new Set<string>();
+  const starts = [
+    { folder: join(appDir, "public") },
+    ...foldersInConfigs(
+      {
+        list: () => configs,
+        // A read of a named pipe may never end.
+        readText: (file) =>
+          statSync(file, { throwIfNoEntry: false })?.isFile()
+            ? readFileSync(file, "utf8")
+            : undefined,
+      },
+      appDir,
+    ),
+  ].filter(({ folder }) => !isInside(folder, join(appDir, "src")));
+  for (const start of starts) {
+    // A link can lead back to a folder above it.
+    const seen = new Set<string>();
+    const queue = [start.folder];
+    for (let folder = queue.pop(); folder !== undefined; folder = queue.pop()) {
+      if (!isFolder(folder)) continue;
+      const real = realpathSync.native(folder);
+      if (seen.has(real)) continue;
+      seen.add(real);
+      for (const name of namesIn(real)) {
+        const path = join(real, name);
+        if (isFolder(path)) queue.push(path);
+        else if (!changesNoPreview(root, path)) found.add(path);
+      }
+    }
+  }
+  return [...found].sort();
+}
+
+const isFolder = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
+function namesIn(folder: string): string[] {
+  try {
+    return readdirSync(folder);
+  } catch {
+    // The folder is gone, or nobody made it.
+    return [];
+  }
+}
+
 /** Only running a config would show a folder that it does not name as text. */
-function foldersInConfigs(commit: CommitFiles, appDir: string): PublicFolder[] {
+function foldersInConfigs(
+  commit: Pick<CommitFiles, "list" | "readText">,
+  appDir: string,
+): PublicFolder[] {
   const storybook = join(appDir, ".storybook");
   return commit.list(appDir).flatMap((file) => {
     const isConfig =

@@ -30,7 +30,7 @@ import { toPosixPath } from "../core/stories";
 import { shownName } from "../publish/errors";
 import { formatSize, PUBLISH_LIMITS, walk } from "../publish/files";
 import { findStorybook } from "../review/storybook";
-import { OWN_ORIGIN } from "../storybook/review-plugin";
+import { OWN_ORIGIN } from "../storybook/review-settings";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 

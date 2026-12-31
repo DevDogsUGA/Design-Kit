@@ -44,6 +44,7 @@ import {
   type ModuleSpecifier,
   type ProjectImports,
   storyComponentImport,
+  remembered,
   toPosixPath,
 } from "../core/stories";
 import { splitPackageSpecifier } from "../core/theme-files";
@@ -51,6 +52,7 @@ import { runCommand, sha256 } from "../core/transaction";
 import { hashSource } from "./approval-file";
 import { type CommitFiles, isInside } from "./commit-files";
 import { APPROVALS_FOLDER } from "./contract";
+import { changesNoPreview, MANAGER_FILE } from "./no-preview-files";
 import { isPlainPackage } from "./package-names";
 import {
   findPackageSources,
@@ -218,6 +220,8 @@ export interface SourceFiles {
   pathInHash: (file: string) => string;
   /** The path of a file in an approval. */
   keyOf: (file: string) => string;
+  /** True for a file of `.storybook` that no preview loads by itself. */
+  isForNoPreview: (file: string) => boolean;
 }
 
 /** Settings that decide where an import leads. */
@@ -265,13 +269,6 @@ const UNUSED_FILE =
 const EMBEDDED_FILE =
   /(?<![\w-])(?=[A-Za-z\d]*[+/])[A-Za-z\d+/]{200,}={0,2}(?![\w-])/g;
 
-/**
- * Files of `.storybook` that no preview loads, unless another one imports them:
- * Storybook's record of its own commands, and the page around the previews. A
- * toolbar there can change a story, and only in that page. No review shows it.
- */
-const NO_PREVIEW_FILE = /\.lock$|^manager(-head|-body)?\.\w+$/;
-
 export function createSourceFiles(
   {
     appDir,
@@ -301,7 +298,7 @@ export function createSourceFiles(
   const isInApp = (file: string) =>
     file.startsWith(root) && !file.includes(NODE_MODULES);
 
-  const keyOf = (file: string) => toPosixPath(relative(paths.appDir, file));
+  const keyOf = remembered((file) => toPosixPath(relative(paths.appDir, file)));
 
   /**
    * A draft gets the path that `promote` will give it, so that the promotion
@@ -310,10 +307,10 @@ export function createSourceFiles(
    * both.
    */
   function pathInHash(file: string): string {
-    const isDraft = file.startsWith(paths.draft + sep);
+    if (!file.startsWith(paths.draft + sep)) return keyOf(file);
     const target = join(paths.ui, relative(paths.draft, file));
     const exists = commit?.isFile ?? existsSync;
-    return keyOf(isDraft && !exists(target) ? target : file);
+    return keyOf(exists(target) ? file : target);
   }
 
   function readSettings(): Settings {
@@ -350,11 +347,13 @@ export function createSourceFiles(
     return settings;
   }
 
+  const isForNoPreview = (file: string): boolean =>
+    changesNoPreview(paths.appDir, file);
   /** An approval covers nothing in `.storybook`, so this is only for a commit. */
   const isBesidePreviews = (file: string): boolean =>
     commit !== undefined &&
     isInside(storybookFolder, file) &&
-    NO_PREVIEW_FILE.test(file.slice(storybookFolder.length + 1));
+    MANAGER_FILE.test(file.slice(storybookFolder.length + 1));
 
   function readSource(file: string): SourceFile | null {
     if (commit) {
@@ -1302,6 +1301,7 @@ export function createSourceFiles(
     paths,
     pathInHash,
     keyOf,
+    isForNoPreview,
     async open(entries) {
       finder.refresh();
       const current = readSettings();

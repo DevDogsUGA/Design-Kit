@@ -18,6 +18,7 @@ import {
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { watchPreviewErrors } from "./preview-errors.mjs";
 import { refuseExisting } from "./refuse-existing.mjs";
 
 const app = resolve(process.argv[2]);
@@ -182,7 +183,7 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  const previewErrors = await watchPreviewErrors(page, origin);
   page.on("console", (message) => {
     if (message.type() === "error" && message.location().url.startsWith(origin))
       errors.push(message.text());
@@ -199,6 +200,30 @@ try {
       count,
     );
     await page.waitForTimeout(400);
+  };
+  /**
+   * Waits for the restart after a change to a file behind the item on the screen,
+   * and for the page to hear of it.
+   */
+  const restartAfter = async (change) => {
+    const readStorybook = async (response) => {
+      const isAnswer =
+        new URL(response.url()).pathname === "/_design-kit/storybook";
+      return isAnswer ? response.json().catch(() => null) : null;
+    };
+    const { run } = await (
+      await context.request.get(`${origin}/_design-kit/storybook`)
+    ).json();
+    const heard = page.waitForResponse(
+      async (response) => {
+        const now = await readStorybook(response);
+        return now !== null && !now.isStarting && now.run > run;
+      },
+      { timeout: 60_000 },
+    );
+    await change();
+    await heard;
+    await page.waitForTimeout(300);
   };
   const button = (name) => page.getByRole("button", { name, exact: true });
   const preview = (index = 0) =>
@@ -554,13 +579,16 @@ try {
   // A new story file shows without a reload.
   await page.goto(`${origin}/library/check-notice`);
   await settled(1);
-  writeFileSync(
-    stories,
-    readFileSync(stories, "utf8") +
-      'export const Added = { args: { title: "New" } };\n',
-  );
-  await bar.getByRole("button", { name: "Added" }).click();
-  await preview().getByRole("heading", { name: "New" }).waitFor();
+  // The page of Storybook itself, below, needs a Storybook that runs.
+  await restartAfter(async () => {
+    writeFileSync(
+      stories,
+      readFileSync(stories, "utf8") +
+        'export const Added = { args: { title: "New" } };\n',
+    );
+    await bar.getByRole("button", { name: "Added" }).click();
+    await preview().getByRole("heading", { name: "New" }).waitFor();
+  });
   check("A new story appears by itself", true);
 
   // "Open in Storybook" leads to the same pages without the studio.
@@ -586,7 +614,9 @@ try {
   await preview()
     .locator("html")
     .evaluate((html) => (html.dataset.old = ""));
-  writeFileSync(previewFile, `${previewText}\n// review check\n`);
+  await restartAfter(() =>
+    writeFileSync(previewFile, `${previewText}\n// review check\n`),
+  );
   await preview().locator("html:not([data-old])").waitFor();
   await settled(1);
   await bar.getByRole("button", { name: "Plain" }).click();
@@ -734,6 +764,7 @@ try {
     () => document.documentElement.scrollWidth - innerWidth,
   );
   check("The studio fits a narrow window", overflow <= 0, `${overflow} px`);
+  errors.push(...previewErrors());
   check("No errors in the studio", errors.length === 0, errors.join(" | "));
 } catch (error) {
   check("The check ran to the end", false, error.stack);

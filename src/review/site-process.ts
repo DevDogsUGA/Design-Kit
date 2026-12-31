@@ -1,7 +1,7 @@
 /** The server of the site preview, seen from `design-kit review`. */
 import { createServer, type Server } from "node:net";
 import { join } from "node:path";
-import { REVIEW_PROCESS_VARIABLE } from "../storybook/review-plugin";
+import { REVIEW_PROCESS_VARIABLE } from "../storybook/review-settings";
 import { type ChildServer, startChildServer } from "./child-server";
 import type { SiteState, ThemeSwitch } from "./site";
 import { SITE_READY_PATH } from "./site-plugin";

@@ -1,4 +1,5 @@
 import {
+  type ComponentProps,
   type ReactNode,
   useEffect,
   useLayoutEffect,
@@ -23,6 +24,7 @@ import type {
   TrackedElement,
 } from "../frame-messages";
 import type { PropValue } from "../props";
+import { useStudio } from "./context";
 import { pressKey, turnWheel } from "./frame-input";
 import { issuesOf } from "./reports";
 import { cls } from "./ui";
@@ -50,6 +52,8 @@ export interface FrameTools {
 /** What a frame shows of a story with its original props. */
 export interface Preview {
   storyId: string;
+  /** The run of Storybook that the page came from. */
+  run: number;
   /** `ItemReview.code` when the page opened. */
   code: string | null;
   /** False when Storybook shows an error, or nothing at all. */
@@ -59,6 +63,8 @@ export interface Preview {
 /** What Storybook found in a story with its original props. */
 export interface StoryResult {
   storyId: string;
+  /** The run of Storybook that the page came from. */
+  run: number;
   /** `ItemReview.code` when the page opened. */
   code: string;
   issues: CheckIssue[];
@@ -88,12 +94,45 @@ function addFailure(before: CheckIssue[], issue: CheckIssue): CheckIssue[] {
 }
 
 /**
+ * One story in the Storybook that runs now. The pages of an older one leave the
+ * studio, so nothing that they say counts, and they cannot load again.
+ */
+export function StoryFrame(
+  props: Omit<ComponentProps<typeof StoryPages>, "run">,
+) {
+  const { run, isStarting } = useStudio().storybook;
+  /** The box keeps its size, so the canvas does not move. */
+  const [size, setSize] = useState<Size>(props.device);
+  if (!isStarting)
+    return (
+      <StoryPages
+        key={run}
+        {...{ ...props, run }}
+        onSize={(next) => {
+          setSize(next);
+          props.onSize?.(next);
+        }}
+      />
+    );
+  if (props.isHidden) return null;
+  return (
+    <div className="preview waiting" style={size}>
+      <p>
+        Storybook starts again, so checks and marks can use the latest files.
+        The preview opens by itself.
+      </p>
+    </div>
+  );
+}
+
+/**
  * One story in a page of the app's Storybook, at the real size of a device. The
  * address of an element is set once: a new `src` would add an entry to the
  * browser's history, so another story is sent as a message.
  */
-export function StoryFrame({
+function StoryPages({
   storybook,
+  run,
   storyId,
   viewMode,
   theme,
@@ -108,9 +147,10 @@ export function StoryFrame({
   onSize,
   onShow,
   onResult,
-  onStale,
 }: {
   storybook: string;
+  /** Always the one of these pages, also after Storybook started again. */
+  run: number;
   storyId: string;
   viewMode: "story" | "docs";
   theme: ColorScheme;
@@ -130,8 +170,6 @@ export function StoryFrame({
   /** Null while the frame shows nothing current. */
   onShow?: (preview: Preview | null) => void;
   onResult: (result: StoryResult) => void;
-  /** An edit came. What the page showed just before can be the old code. */
-  onStale: () => void;
 }) {
   const props = args ?? NO_ARGS;
   const frame = useRef<HTMLIFrameElement>(null);
@@ -219,7 +257,7 @@ export function StoryFrame({
       isAxeOff: skipsAxe.current || addon.current?.isOff === true,
       isAxeInstalled: !isAxeMissing,
     });
-    onResult({ storyId, code, issues, isAxeMissing });
+    onResult({ storyId, run, code, issues, isAxeMissing });
   }
   function markRendered() {
     clearTimeout(retry.current);
@@ -228,7 +266,7 @@ export function StoryFrame({
     setAttempt(0);
     if (!isEdited() && !isStale())
       setPreview({
-        storyId,
+        ...{ storyId, run },
         code,
         // A story whose play function failed is still on the page.
         hasRendered: failures.current.every(({ rule }) => rule !== "error"),
@@ -285,7 +323,6 @@ export function StoryFrame({
         break;
       case "updated":
         if (code === null || isStale()) break;
-        onStale();
         setPreview(null);
         // A new code opens a new page before that.
         replacing.current = window.setTimeout(() => again.current(), EDIT_MS);
@@ -416,7 +453,7 @@ export function StoryFrame({
     if (preview?.storyId === storyId && preview.code === code)
       onShow?.(preview);
     else if (hasGivenUp && page.code === code)
-      onShow?.({ storyId, code, hasRendered: false });
+      onShow?.({ storyId, run, code, hasRendered: false });
     return () => onShow?.(null);
   }, [preview, storyId, page, code, hasGivenUp]);
   const shownPage = (

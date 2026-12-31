@@ -1,14 +1,13 @@
 /**
  * Runs inside a preview frame and answers the review studio, which is a page on
  * another port. The studio cannot read this document, so everything goes
- * through messages. Only the origin that the Vite plugin passes in is answered.
+ * through messages. Only the origin that the addon passes in is answered.
  * In a bundle, the review page takes the place of the studio.
  */
 import {
   type Edit,
   EDIT_EVENT,
   type FrameRequest,
-  PAGE_ATTRIBUTE,
   REVIEW_CHANNEL,
   type ReviewRect,
 } from "../review/frame-messages";
@@ -19,12 +18,21 @@ import { sendWheel } from "./frame-wheel";
 export type { ReviewElement, ReviewSource } from "./frame-elements";
 export { REVIEW_CHANNEL, type ReviewRect };
 
-/** The part of Vite's `import.meta.hot` that this file uses. */
-interface Hot {
-  on: (event: string, listener: (data: Edit) => void) => void;
+/** Where a page of a dev server hears about edits. A bundle has none. */
+export interface EditSource {
+  /** The number of this page. It has the code of every edit up to this one. */
+  page: number;
+  listen: (
+    event: string,
+    listener: (data: unknown) => void,
+    /** Runs once the underlying transport is open, to catch edits missed during connect. */
+    onOpen?: () => void,
+  ) => void;
+  /** `{ edits }` with what came before `listen` could hear it. */
+  missed: () => Promise<unknown>;
 }
 
-export function startReviewFrame(origin: string, hot?: Hot): void {
+export function startReviewFrame(origin: string, source?: EditSource): void {
   if (window.parent === window) return;
   if (isInsidePreview()) {
     keepHistory();
@@ -116,7 +124,7 @@ export function startReviewFrame(origin: string, hot?: Hot): void {
         break;
     }
   });
-  if (hot) watchEdits(hot, () => send({ type: "updated" }));
+  if (source) watchEdits(source, () => send({ type: "updated" }));
   send({ type: "ready" });
 }
 
@@ -134,24 +142,72 @@ function addressOf(element: Element): string | null {
 const folderOf = (address: string) => new URL(".", address).href;
 
 /** Calls `onEdit` when this page has the old code of a file. */
-function watchEdits(hot: Hot, onEdit: () => void) {
-  const edits = new Map<string, number>();
-  const pathOf = (url: string) => new URL(url, location.href).pathname;
-  const isOld = ({ name, startTime }: PerformanceEntry) =>
-    startTime < (edits.get(pathOf(name)) ?? 0);
-  const page = Number(
-    document.querySelector(`[${PAGE_ATTRIBUTE}]`)?.getAttribute(PAGE_ATTRIBUTE),
+function watchEdits(source: EditSource, onEdit: () => void) {
+  const pending = new Map<string, number>();
+  /** The last edit that this page has heard of. */
+  let last = source.page;
+  const pathOf = (url: string) => {
+    const { origin, pathname } = new URL(url, location.href);
+    return origin === location.origin ? pathname : origin + pathname;
+  };
+  function take({ urls, page }: Edit) {
+    if (page <= last) return;
+    last = page;
+    // Nobody knows which pages have the file.
+    if (urls === null) {
+      onEdit();
+      return;
+    }
+    const changed = new Set(urls.map(pathOf));
+    const wasLoaded = performance
+      .getEntriesByType("resource")
+      .some(({ name }) => changed.has(pathOf(name)));
+    if (wasLoaded) {
+      for (const path of changed) pending.delete(path);
+      onEdit();
+    } else {
+      for (const path of changed) pending.set(path, page);
+    }
+  }
+  async function catchUp() {
+    const answer = await source.missed().catch(() => null);
+    if (typeof answer !== "object" || answer === null) return;
+    if (!("edits" in answer)) return;
+    // The server keeps only the newest ones.
+    if (!Array.isArray(answer.edits)) onEdit();
+    else for (const edit of answer.edits) if (isEdit(edit)) take(edit);
+  }
+  source.listen(
+    EDIT_EVENT,
+    (data) => {
+      if (!isEdit(data)) return;
+      // One of them can get lost while the socket opens.
+      if (data.page > last + 1) void catchUp();
+      else take(data);
+    },
+    () => void catchUp(),
   );
-  hot.on(EDIT_EVENT, ({ urls, page: first }) => {
-    if (page >= first) return;
-    edits.clear();
-    for (const url of urls) edits.set(pathOf(url), performance.now());
-    if (performance.getEntriesByType("resource").some(isOld)) onEdit();
-  });
-  // A file that was on its way counts too.
+  // The socket of Storybook opens after the first files have loaded.
+  window.addEventListener("load", () => void catchUp());
+  // The watcher can report an edit before the builder drops its cached answer.
   new PerformanceObserver((list) => {
-    if (list.getEntries().some(isOld)) onEdit();
+    const found = new Set(
+      list.getEntries().flatMap(({ name }) => {
+        const page = pending.get(pathOf(name));
+        return page === undefined ? [] : [page];
+      }),
+    );
+    if (found.size === 0) return;
+    for (const [path, page] of pending)
+      if (found.has(page)) pending.delete(path);
+    onEdit();
   }).observe({ type: "resource" });
+}
+
+function isEdit(value: unknown): value is Edit {
+  if (typeof value !== "object" || value === null) return false;
+  if (!("page" in value) || typeof value.page !== "number") return false;
+  return "urls" in value && (value.urls === null || Array.isArray(value.urls));
 }
 
 /**

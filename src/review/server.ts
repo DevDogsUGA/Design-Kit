@@ -6,25 +6,39 @@ import {
   type ServerResponse,
 } from "node:http";
 import { join } from "node:path";
-import { REVIEW_PROPS_PATH } from "../storybook/review-plugin";
+import { REVIEW_PROPS_PATH } from "../storybook/review-settings";
 import { type DesignKitConfig, readDesignKitConfig } from "../core/config";
 import { formatDesignKitCommand } from "../core/paths";
 import type { RunCommand } from "../core/transaction";
-import { parseAction } from "./actions";
+import { dependsOnPreviews, parseAction } from "./actions";
 import { PAGE_PATHS } from "./address";
-import { type AppFiles, createReviewBook, type ReviewBook } from "./book";
-import { PRIVATE_FOLDER } from "./contract";
-import type { StudioProject } from "./project";
+import {
+  type AppFiles,
+  createReviewBook,
+  OLD_PREVIEW,
+  type ReviewBook,
+} from "./book";
+import {
+  type ActionResult,
+  type OldPreviewResult,
+  PRIVATE_FOLDER,
+} from "./contract";
+import { PREVIEW_FILES_PATH } from "./frame-messages";
+import { HttpError } from "./http-error";
+import { type ChangedFile, createItemFiles } from "./item-files";
+import { parseReport } from "./preview-report";
+import { createPreviewRestarts } from "./preview-restarts";
+import { RUN_HEADER, type StudioProject } from "./project";
 import { parseSettingsRequest, readPreviews, readSettings } from "./settings";
 import type { SiteState } from "./site";
 import { createSiteProcess, type SiteProcess } from "./site-process";
 import { readThemeSwitch } from "./site-theme";
+import { createStorybookLink } from "./storybook-link";
 
 const ASSETS: Readonly<Record<string, string>> = {
   "studio.js": "text/javascript; charset=utf-8",
   "studio.css": "text/css; charset=utf-8",
 };
-const STORYBOOK_TIMEOUT_MS = 60_000;
 const MAX_BODY_BYTES = 1024 * 1024;
 /** For agents. It has a token of its own, and never reads the cookie. */
 export const MCP_PATH = "/mcp";
@@ -36,16 +50,6 @@ const ACTION_PATHS = [
   SETTINGS_PATH,
   SITE_STATE_PATH,
 ];
-const STARTING = "Storybook is still starting.";
-
-class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 export interface ReviewServerOptions {
   /** 0 picks a free port. */
@@ -61,6 +65,12 @@ export interface ReviewServerOptions {
   runCommand?: RunCommand;
   /** Another program than the built one for the site, in tests. */
   siteProgram?: string;
+  /**
+   * A result counts only while the files behind its preview are as they were
+   * when Storybook started. `beforeStart` then has to run before each start.
+   */
+  followPreviews?: boolean;
+  onRestart?: (change: ChangedFile) => void;
 }
 
 export interface ReviewServer {
@@ -71,8 +81,18 @@ export interface ReviewServer {
   agentToken: string;
   /** The review, for a server of agent tools in this process. */
   book: ReviewBook;
-  /** Until this call, the server answers no request for the project. */
+  /**
+   * Storybook works. Until the first call, the server answers no request for the
+   * project.
+   */
   setStorybook: (origin: string) => void;
+  /**
+   * Storybook has ended and starts again on the same address. Nothing that an
+   * older preview says counts after this call.
+   */
+  restartStorybook: () => void;
+  /** Remembers every file behind the previews. Start Storybook right after it. */
+  beforeStart: () => Promise<void>;
   /** Waits for a running approval, so its files are complete or restored. */
   close: () => Promise<void>;
 }
@@ -83,46 +103,64 @@ export async function startReviewServer(
 ): Promise<ReviewServer> {
   const token = randomBytes(24).toString("hex");
   const agentToken = randomBytes(24).toString("hex");
-  let storybook: string | null = null;
+  const storybook = createStorybookLink();
   let host = "";
   let origin = "";
 
-  async function ask(path: string): Promise<unknown> {
-    if (!storybook) throw new HttpError(503, STARTING);
-    let response: Response;
-    try {
-      response = await fetch(storybook + path, {
-        signal: AbortSignal.timeout(STORYBOOK_TIMEOUT_MS),
-      });
-    } catch {
-      throw new HttpError(502, "Storybook did not answer.");
-    }
-    const text = await response.text();
-    if (!response.ok)
-      throw new HttpError(
-        502,
-        `Storybook returned HTTP ${response.status}. ${text.slice(0, 2000)}`,
-      );
-    try {
-      return JSON.parse(text);
-    } catch {
-      throw new HttpError(502, `Storybook returned no JSON for ${path}.`);
-    }
-  }
-
+  const files = options.followPreviews
+    ? createItemFiles({
+        appDir: options.appDir,
+        ...(options.runCommand && { run: options.runCommand }),
+      })
+    : null;
   const book = createReviewBook({
     appDir: options.appDir,
     config: options.config,
-    readIndex: () => ask("/index.json"),
+    readIndex: storybook.readIndex,
+    ...(files && {
+      previews: {
+        files,
+        requestRestart: (item) => restarts?.request(item),
+        async refresh() {
+          const report = parseReport(await storybook.peek(PREVIEW_FILES_PATH));
+          if (report) files.report(report);
+          return report !== null;
+        },
+      },
+    }),
     ...(options.files && { files: options.files }),
     ...(options.runCommand && { runCommand: options.runCommand }),
   });
+
+  const restarts =
+    files &&
+    options.onRestart &&
+    createPreviewRestarts({
+      inspect: book.inspectPreviews,
+      restart(change) {
+        storybook.restarting();
+        options.onRestart?.(change);
+      },
+    });
 
   let site: SiteProcess | null = null;
   async function readSite(): Promise<SiteState> {
     if (!site) throw new HttpError(503, "The studio is still starting.");
     const pages = await book.readSitePages();
     return { ...site.state(), pages };
+  }
+
+  async function readPropTypes(component: string): Promise<unknown> {
+    try {
+      return await storybook.ask(
+        `${REVIEW_PROPS_PATH}?id=${encodeURIComponent(component)}`,
+      );
+    } catch (error) {
+      // An item can leave the app while its question waits for the next start.
+      const index = await storybook.readIndex().catch(() => null);
+      if (index === null || hasComponent(index, component)) throw error;
+      return { argTypes: {} };
+    }
   }
 
   async function answerAgent(
@@ -203,7 +241,7 @@ export async function startReviewServer(
     if (pathname === "/" || isPagePath(pathname)) {
       response.setHeader(
         "Content-Security-Policy",
-        `default-src 'self'; img-src 'self' data:; frame-src ${[storybook, site?.origin].filter(Boolean).join(" ") || "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        `default-src 'self'; img-src 'self' data:; frame-src ${[storybook.origin(), site?.origin].filter(Boolean).join(" ") || "'none'"}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
       );
       send(response, 200, "text/html; charset=utf-8", STUDIO_PAGE);
       return;
@@ -255,20 +293,46 @@ export async function startReviewServer(
       }
       const action = parseAction(body);
       if (!action.ok) throw new HttpError(400, action.error);
-      sendJson(
-        response,
-        200,
-        await book.act(action.action, { role: "reviewer" }),
-      );
+      const run = request.headersDistinct[RUN_HEADER]?.[0];
+      const isOld =
+        dependsOnPreviews(action.action) && !storybook.isCurrent(run);
+      const result = isOld
+        ? null
+        : await book.act(action.action, { role: "reviewer" }, () =>
+            storybook.isCurrent(run),
+          );
+      // The page runs a check again when an answer has no state. So Storybook
+      // can also end while the action waits.
+      const answer: ActionResult | OldPreviewResult =
+        result === null || (!result.ok && result.isFromOldPreview)
+          ? { ok: false, error: OLD_PREVIEW, isFromOldPreview: true }
+          : result;
+      sendJson(response, 200, answer);
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/project`) {
-      if (!storybook) throw new HttpError(503, STARTING);
+      const from = storybook.origin();
+      if (!from) throw new HttpError(503, "Storybook is still starting.");
       sendJson(response, 200, {
         ...options.project,
-        storybook,
+        storybook: from,
         mcpCommand: formatDesignKitCommand(options.appDir, "mcp"),
       } satisfies StudioProject);
+      return;
+    }
+    if (pathname === `${PRIVATE_FOLDER}/storybook`) {
+      const state = storybook.state();
+      const { searchParams } = url;
+      const item = searchParams.get("item");
+      const client = searchParams.get("studio");
+      if (client && client.length <= 64)
+        restarts?.watch(client, item && item.length <= 512 ? item : null);
+      const file = item && restarts?.waitingFor(item);
+      sendJson(
+        response,
+        200,
+        state && file ? { ...state, waitingFor: { item, file } } : state,
+      );
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/review`) {
@@ -309,8 +373,8 @@ export async function startReviewServer(
       return;
     }
     if (pathname === `${PRIVATE_FOLDER}/props`) {
-      const id = encodeURIComponent(url.searchParams.get("id") ?? "");
-      sendJson(response, 200, await ask(`${REVIEW_PROPS_PATH}?id=${id}`));
+      const id = url.searchParams.get("id") ?? "";
+      sendJson(response, 200, await readPropTypes(id));
       return;
     }
     throw new HttpError(404, "Not found.");
@@ -355,10 +419,20 @@ export async function startReviewServer(
     url: `${origin}/open/${token}`,
     agentToken,
     book,
-    setStorybook: (next) => {
-      storybook = next;
+    setStorybook(next) {
+      storybook.started(next);
+      restarts?.started();
+    },
+    restartStorybook() {
+      restarts?.starting();
+      storybook.restarting();
+    },
+    async beforeStart() {
+      await files?.takeSnapshot();
+      files?.start();
     },
     close: async () => {
+      restarts?.starting();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
@@ -367,6 +441,14 @@ export async function startReviewServer(
     },
   };
 }
+
+const hasComponent = (index: unknown, component: string): boolean =>
+  typeof index === "object" &&
+  index !== null &&
+  "entries" in index &&
+  typeof index.entries === "object" &&
+  index.entries !== null &&
+  Object.keys(index.entries).some((id) => id.startsWith(`${component}--`));
 
 /** Reads a JSON body and stops as soon as it is too large. */
 async function readJson(

@@ -10,10 +10,21 @@ import {
   type VariationKey,
 } from "./contract";
 import { type Device, type DeviceSize, isThemed } from "./project";
-import type { Review, SavedReview } from "./rules";
+// Only types: the studio imports this file, and `rules.ts` reaches Node modules.
+import type { Facts, Review, SavedReview, Stamp } from "./rules";
 import { isRecord, own, readIssue } from "./values";
 
 const PLAY = "play";
+
+/** True while the previews still show what the entry is about. */
+export const isAboutNow = (
+  facts: Pick<Facts, "sources" | "currentLists">,
+  id: string,
+  { source, lists = [] }: Stamp,
+): boolean =>
+  source === own(facts.sources, id)?.source &&
+  (facts.currentLists === undefined ||
+    (lists.length > 0 && lists.every((name) => facts.currentLists?.has(name))));
 
 /**
  * `unknown` means that no test ran as asked. Its text says why, and the failure
@@ -115,7 +126,7 @@ export function saveAnswers(
     !item(test.item) ||
     checks.isThemed !== isThemed(facts) ||
     review(test.item).code !== test.code ||
-    checks.source !== own(facts.sources, test.item)?.source
+    !isAboutNow(facts, test.item, checks)
   )
     return saved;
   return {

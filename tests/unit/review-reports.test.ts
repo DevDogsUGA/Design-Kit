@@ -25,6 +25,11 @@ function start() {
   let revision = 0;
   let approving: ReviewState["approving"] = null;
   let isReachable = true;
+  let isOldPreview = false;
+  let isStale = false;
+  let isForNow = false;
+  let storybookRun = 0;
+  let listed: VariationKey[] = [];
   const saved = new Map<VariationKey, CheckIssue[]>();
   const sourceNow = () => `${code} ${decision}`;
   const state = (): ReviewState => ({
@@ -44,7 +49,10 @@ function start() {
         usedBy: [],
         decisions: [],
         changes: [],
-        variations: [],
+        variations: listed.map((key) => ({
+          ...{ key, story: "plain", device: "phone", theme: "light" },
+          ...{ isApproved: false, issues: saved.has(key) ? [] : null },
+        })),
         missing: [],
         approval: null,
         promoted: null,
@@ -54,17 +62,21 @@ function start() {
     problems: [],
   });
   const requests: {
+    run: number | undefined;
     results: [VariationKey, ...string[]][];
     asked: VariationKey[];
     answer: () => void;
   }[] = [];
   const failures: (string | null)[] = [];
   const again: VariationKey[] = [];
+  /** The ones of `again` that the reviewer asked for. */
+  const asked: VariationKey[] = [];
   let refusal: string | null = null;
-  function act(action: StudioAction): Promise<Outcome> {
+  function act(action: StudioAction, run?: number): Promise<Outcome> {
     if (action.type !== "report-checks") throw new Error(action.type);
     return new Promise((done) => {
       requests.push({
+        run,
         results: action.results.map(({ variation, issues }) => [
           variation,
           ...issues.map(({ rule }) => rule),
@@ -77,7 +89,22 @@ function start() {
             done({ ok: false, error: "No answer." });
             return;
           }
+          if (isOldPreview) {
+            const error = "Storybook started again.";
+            done({ ok: false, error, isFromOldPreview: true });
+            return;
+          }
           revision += 1;
+          if (isStale) {
+            done({
+              ok: false,
+              error: "tag.tsx changed.",
+              isStale: true,
+              ...(isForNow && { isForNow: true }),
+              state: state(),
+            });
+            return;
+          }
           const isGone = action.results.some(
             ({ variation }) =>
               !colorSchemes.some((scheme) => variation.endsWith(scheme)),
@@ -102,22 +129,25 @@ function start() {
   }
   const queue = createReportQueue(act, {
     onFailure: (failure) => failures.push(failure && failure.error),
-    onUnsaved: (reports) =>
-      again.push(...reports.map(({ variation }) => variation)),
+    onUnsaved(reports) {
+      again.push(...reports.map(({ variation }) => variation));
+      const byReviewer = reports.filter(({ isAsked }) => isAsked);
+      asked.push(...byReviewer.map(({ variation }) => variation));
+    },
   });
   const read = () => queue.update(state());
   read();
   const item = { id: "tag", file: "tag.stories.tsx" };
   const add = (issues: CheckIssue[], variation: VariationKey = phone) =>
-    queue.add({ item, variation, result: { code, issues } });
+    queue.add({ item, variation, run: storybookRun, result: { code, issues } });
   /** The reviewer runs the check of the phone again. */
   const rerun = (issues: CheckIssue[]) =>
     queue.add({
-      ...{ item, variation: phone, isAsked: true },
+      ...{ item, variation: phone, isAsked: true, run: storybookRun },
       result: { code, issues },
     });
   return {
-    ...{ queue, requests, failures, again, read, add, rerun, saved },
+    ...{ queue, requests, failures, again, asked, read, add, rerun, saved },
     async report(issues: CheckIssue[], variation?: VariationKey) {
       add(issues, variation);
       await vi.advanceTimersByTimeAsync(300);
@@ -149,6 +179,18 @@ function start() {
     change: () => (revision += 1),
     refuse: (error: string | null) => (refusal = error),
     connect: (isOn: boolean) => (isReachable = isOn),
+    /** Storybook has started again, and the page does not know it yet. */
+    restart: (isOld: boolean) => (isOldPreview = isOld),
+    stale: (value: boolean) => (isStale = value),
+    /** A page still loads a file that changed. */
+    staleForNow: (value: boolean) => (isStale = isForNow = value),
+    /** The review lists these variations of the item. */
+    list(keys: VariationKey[]) {
+      listed = keys;
+      revision += 1;
+    },
+    /** The next results come from the previews of another Storybook. */
+    openNext: () => (storybookRun += 1),
   };
 }
 
@@ -223,6 +265,29 @@ describe("the queue of check results", () => {
       ...{ results: [[phone]], asked: [phone] },
     });
   });
+  it("joins no reports from different runs of Storybook", async () => {
+    const page = start();
+    page.rerun([play]);
+    page.openNext();
+    await page.report([]);
+    expect(page.requests).toMatchObject([
+      { run: 1, results: [[phone]], asked: [] },
+    ]);
+  });
+  it("keeps no old play failure or request when a new run reports during a refusal", async () => {
+    const page = start();
+    page.rerun([play]);
+    await vi.advanceTimersByTimeAsync(300);
+    page.openNext();
+    page.add([]);
+    page.restart(true);
+    await page.answer();
+    expect(page.requests[1]).toMatchObject({
+      run: 1,
+      results: [[phone]],
+      asked: [],
+    });
+  });
   it("joins no reports about different code", async () => {
     const page = start();
     page.rerun([play]);
@@ -272,6 +337,28 @@ describe("the queue of check results", () => {
     expect(page.saved.has("plain/phone/dark")).toBe(true);
     expect(page.failures).toEqual([null]);
     expect(await page.queue.flush()).toBeNull();
+  });
+  it("says why, and repeats nothing, when a page gives no answer", async () => {
+    const page = start();
+    page.refuse("Storybook did not say which files the preview has loaded.");
+    await page.report([]);
+    await page.answer();
+    page.read();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(page.requests).toHaveLength(1);
+    expect(page.again).toEqual([]);
+    expect(page.failures).toEqual([
+      "Storybook did not say which files the preview has loaded.",
+    ]);
+  });
+  it("runs a check again when Storybook ended while the result waited", async () => {
+    const page = start();
+    await page.report([]);
+    page.restart(true);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(page.again).toEqual([phone]);
+    expect(page.failures.every((failure) => failure === null)).toBe(true);
   });
   it("runs a check again when the command that held it up has ended", async () => {
     const page = start();
@@ -377,35 +464,210 @@ describe("the queue of check results", () => {
     page.read();
     expect(page.again).toHaveLength(2);
   });
-  it("opens a check again without a request of the reviewer", async () => {
+  it("waits for a new Storybook run when a check is stale", async () => {
     const page = start();
-    page.rerun([play]);
-    await vi.advanceTimersByTimeAsync(300);
+    page.stale(true);
+    await page.report([]);
     await page.answer();
-    page.queue.takeBack("tag");
-    await vi.advanceTimersByTimeAsync(300);
-    expect(page.requests).toMatchObject([
-      { results: [[phone, "play"]], asked: [phone] },
-      { results: [[phone, UNCHECKED]], asked: [] },
-    ]);
+    expect(page.failures).toEqual([null]);
+    page.change();
+    page.read();
+    await page.report([]);
+    expect(page.requests).toHaveLength(1);
+    expect(page.again).toEqual([]);
+    page.stale(false);
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([phone]);
   });
-  it("opens a check again when an edit comes just after its result", async () => {
+  it("sends a check again when the refusal is for the moment (B6)", async () => {
+    const page = start();
+    page.staleForNow(true);
+    await page.report([contrast]);
+    await page.answer();
+    page.staleForNow(false);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(page.requests).toHaveLength(2);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual(["contrast"]);
+    expect(page.again).toEqual([]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(page.requests).toHaveLength(2);
+  });
+  it.each(["for the moment", "until a restart that never comes"])(
+    "says after 30 seconds that a check is not saved, refused %s (B6)",
+    async (name) => {
+      const page = start();
+      if (name === "for the moment") page.staleForNow(true);
+      else page.stale(true);
+      await page.report([]);
+      for (let second = 0; second < 29; second += 1) {
+        await page.answer();
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(page.failures.every((error) => error === null)).toBe(true);
+      for (let second = 0; second < 3; second += 1) {
+        await page.answer();
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(page.failures.at(-1)).toContain("not saved after 30 seconds");
+      expect(page.failures.at(-1)).toContain("tag.tsx changed.");
+      const { length } = page.requests;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(page.requests).toHaveLength(length);
+      // "Run checks" works again.
+      page.staleForNow(false);
+      page.rerun([]);
+      await vi.advanceTimersByTimeAsync(300);
+      await page.answer();
+      expect(page.rulesOf(phone)).toEqual([]);
+      expect(page.failures.at(-1)).toBeNull();
+    },
+  );
+  it("runs a check again when the restart comes after that text (B6)", async () => {
+    const page = start();
+    page.queue.updateRun(0);
+    page.stale(true);
+    await page.report([]);
+    await page.answer();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(page.failures.at(-1)).toContain("not saved after 30 seconds");
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([phone]);
+    expect(page.failures.at(-1)).toBeNull();
+  });
+  it("says nothing when a check came from a preview before a restart", async () => {
+    const page = start();
+    page.restart(true);
+    await page.report([]);
+    await page.answer();
+    expect(page.failures).toEqual([null]);
+    // No approval can count on this check.
+    expect((await page.queue.flush())?.error).toContain("runs again");
+    page.restart(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(page.again).toEqual([phone]);
+    page.openNext();
+    await page.report([]);
+    await page.answer();
+    expect(page.rulesOf(phone)).toEqual([]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
+  });
+  it("sends each result with the run of its own preview", async () => {
     const page = start();
     await page.report([]);
+    await page.report([], desktop);
+    page.openNext();
+    page.add([], "plain/tablet/light");
+    // Storybook has started again before the first answer.
     await page.answer();
-    page.queue.takeBack("chip");
-    page.queue.takeBack("tag");
-    page.queue.takeBack("tag");
-    await vi.advanceTimersByTimeAsync(300);
     await page.answer();
-    expect(page.requests).toHaveLength(2);
-    expect(page.rulesOf(phone)).toEqual([UNCHECKED]);
+    await page.answer();
+    expect(page.requests.map(({ run }) => run)).toEqual([0, 0, 1]);
+  });
+  it("runs such a check again when the page saw the restart before", async () => {
+    const page = start();
+    page.restart(true);
+    page.openNext();
+    page.queue.updateRun(1);
     await page.report([]);
     await page.answer();
+    page.restart(false);
     await vi.advanceTimersByTimeAsync(6000);
-    page.queue.takeBack("tag");
-    await vi.advanceTimersByTimeAsync(300);
-    expect(page.requests).toHaveLength(3);
+    expect(page.again).toEqual([phone]);
+    expect(page.failures.every((error) => error === null)).toBe(true);
+  });
+});
+
+describe("a run of checks when Storybook starts again", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const tablet = "plain/tablet/light";
+  const item = { id: "tag", file: "tag.stories.tsx" };
+  const all: VariationKey[] = [phone, desktop, tablet];
+  function open() {
+    const page = start();
+    // The studio says this when it opens.
+    page.queue.updateRun(0);
+    page.queue.begin(item, all);
+    return page;
+  }
+  /** The first two results are saved, and the last one waits for its answer. */
+  async function startRun() {
+    const page = open();
+    page.add([]);
+    await page.report([], desktop);
+    await page.answer();
+    await page.report([], tablet);
+    return page;
+  }
+
+  it.each(["the change of a file", "the restart"])(
+    "repeats all of it when %s holds up its last result",
+    async (cause) => {
+      const page = await startRun();
+      if (cause === "the restart") page.restart(true);
+      else page.stale(true);
+      await page.answer();
+      page.queue.updateRun(1);
+      // The change can have taken back the two results that were saved.
+      expect([...new Set(page.again)].sort()).toEqual([...all].sort());
+      const { length } = page.again;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(page.again).toHaveLength(length);
+    },
+  );
+  it("repeats all of it when a preview has no result yet", async () => {
+    const page = open();
+    await page.report([]);
+    await page.answer();
+    page.queue.updateRun(1);
+    expect(page.again).toEqual(all);
+    // Storybook can start twice after one edit.
+    page.queue.updateRun(2);
+    expect(page.again).toEqual([...all, ...all]);
+  });
+  it("also repeats what was checked before the run", async () => {
+    const page = open();
+    page.list([...all, "strong/phone/light"]);
+    page.read();
+    await page.report([]);
+    page.stale(true);
+    await page.answer();
+    // The change took back the result of the other story too.
+    page.queue.updateRun(1);
+    expect([...new Set(page.again)].sort()).toEqual(
+      [...all, "strong/phone/light"].sort(),
+    );
+    expect(page.asked).not.toContain("strong/phone/light");
+  });
+  it("counts no answer about the run before", async () => {
+    const page = await startRun();
+    page.queue.updateRun(1);
+    page.again.length = 0;
+    await page.answer();
+    page.openNext();
+    page.add([]);
+    await page.report([], desktop);
+    await page.answer();
+    page.queue.updateRun(2);
+    expect(page.again).toEqual(all);
+  });
+  it("repeats nothing of a run whose results are all saved", async () => {
+    const page = await startRun();
+    await page.answer();
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([]);
+  });
+  it("does not wait for a variation that gave no result", async () => {
+    const page = open();
+    page.add([]);
+    await page.report([], desktop);
+    await page.answer();
+    page.queue.skip(item, tablet);
+    page.queue.updateRun(1);
+    expect(page.again).toEqual([]);
   });
 });
 

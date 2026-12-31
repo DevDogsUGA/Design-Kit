@@ -134,6 +134,7 @@ To keep Renovate PRs up to date automatically, add a `postUpgradeTasks` rule in 
 | `approvals.unreviewed`             | Information | `promote` moved the component without a review in the studio                                                                                                                                                                                      |
 | `approvals.absent`                 | Information | Components in the `ui` folder have a story and no approval file. One line has the count and the first five names. It does not show while an approval file is damaged                                                                              |
 | `recovery.open`                    | Warning     | [A killed command](#after-a-killed-command) left files half changed                                                                                                                                                                               |
+| `storybook.addon`                  | Warning     | `.storybook/main.ts` calls only `createStorybookViteConfig()`, and [the addon for the previews](#storybook-options) is missing                                                                                                                    |
 | `storybook.annotations-deprecated` | Warning     | The Storybook config uses [the option `annotations`](#prototype-comparison-and-annotations)                                                                                                                                                       |
 | `prototype.canvas-deprecated`      | Warning     | A file uses [`PrototypeCanvas`](#prototype-comparison-and-annotations)                                                                                                                                                                            |
 
@@ -165,6 +166,28 @@ The studio uses port 4400, or a free port when 4400 is in use. `--port <number>`
 Each preview is a page of Storybook at the real width and height of the device, so media queries work as they do in the app. The studio hides the empty space around a small component.
 
 In the studio's previews, a link to another page does nothing, and the Agentation toolbar stays off.
+
+An edit shows in the previews at once. A check, a mark or an approval of an item counts only when Storybook started after the last change to the files behind that item. These files are:
+
+- the item's own files, each other file that its preview has loaded, and each style sheet that Vite compiled into its styles
+- the style sheets of the theme, each file in `.storybook/` except the `manager`, `.lock` and `.tsbuildinfo` files and the caches, and what those files import
+- settings and manifests, such as `package.json`, `vite.config.ts`, `tsconfig.json` and `.env`, also a new one
+- installed packages, and all public files, also a new or a deleted one
+- each file of the repository that is no script and no document, when a style sheet of the item uses `data-uri()`, `image-size()`, `image-width()` or `image-height()` of Less
+- a new or deleted file that changes where one of their imports leads, such as `card.ts` beside `card/index.ts`
+
+An edit to another component does nothing to the item. That also holds when both are behind one index file and the preview has loaded both, as in [What opens an approved item again](#what-opens-an-approved-item-again). Design-Kit asks Vite which file imports which, after every alias, plugin and `import.meta.glob`. The other component counts too when Vite says that a file of the item imports it, when the app uses another builder, and when a file of the item has an `import()` with a computed path, because Vite does not follow all of those. A file that a preview still loads counts for an item until the preview says which story it is for. While a preview still loads a file that it asked for before your click, the studio saves no mark, names the file, and asks you to try again. After an edit to a file of the list, Storybook starts again when someone needs a result for the item. That is when the item is on the screen, when you mark or approve it, or when a check of it has a result. The studio first waits until these files did not change for one second. When a file changes again during each start, this wait grows to 30 seconds. While it waits, the studio names the file that changed last. It never starts Storybook again while an approval runs.
+
+A restart keeps your comments, decisions and unsaved note, and the marks whose files are still the same. Vite prepares its packages again at each start of the studio's Storybook, so no copy of an old package stays. When two studios are open for one app, the previews that open in one of them can stay empty while the other one starts, and the studio opens them again by itself. An edit ends the review only when Storybook then fails to start four times in a row. When Storybook stops by itself, the review ends too.
+
+The studio cannot see these cases:
+
+- A plugin mixes old and new code in one answer.
+- A plugin reads a file that is not behind the item, and tells Storybook nothing about it.
+- A plugin has a cache of its own on the disk that survives a restart.
+- A file of an installed package has several hard links, and an edit in place keeps its size and restores its old time.
+
+The review needs a `node_modules` folder. Storybook 11 does not support Yarn Plug'n'Play.
 
 The Settings button sets the theme of the studio in this browser, and edits `design-kit.json`. A save changes only the settings that you edited, and keeps your comments. The studio refuses a save while an approval or another Design-Kit command runs. When the generated Storybook files have to change too, the window names the command to run, and says when to start the studio again.
 
@@ -870,6 +893,15 @@ export default createStorybookMain({
 });
 ```
 
+`createStorybookMain()` also loads the addon `@devdogsuga/design-kit/storybook/preset`, which `design-kit review` and `design-kit bundle` need. It does nothing in your own Storybook and in story tests. When your `main.ts` calls only `createStorybookViteConfig()`, add the addon yourself:
+
+```ts
+// .storybook/main.ts
+addons: ["@devdogsuga/design-kit/storybook/preset"],
+```
+
+Without that line `design-kit review` stops with `review.addon-missing`, and `doctor` reports `storybook.addon`.
+
 Pass the same aliases to `createStorybookTestProject()` in the Vitest config, so the story tests use the stubs too.
 
 `createStorybookTestProject()` also accepts `launchArgs` for Chromium, `contextOptions` for Playwright's `browser.newContext()`, and `optimizeDeps` to pre-bundle extra packages alongside installed shadcn component packages. When `launchArgs` includes `--force-device-scale-factor=1.25` and `contextOptions` does not set `viewport`, `deviceScaleFactor`, or `isMobile`, the helper sets `viewport: null` on Vitest 4 and `deviceScaleFactor: 1.25` on Vitest 5 so the scale applies in both versions.
@@ -935,7 +967,6 @@ Install the new version, then run `npx --no -- design-kit update`. It says when 
 - The commands `design-kit review` and `design-kit mcp`, and the script `review` that `init` adds.
 - The folder `design-approvals/`, the optional file `design-review.json` with `design-review.schema.json`, and the local folder `.design-kit/`.
 - The keys `review.breakpoints` and `review.pages` in `design-kit.json`.
-- The entry `@devdogsuga/design-kit/storybook/review-frame`. The studio adds it to the previews, and apps do not import it.
 - The variables `DESIGN_KIT_WEBHOOK_URL` and `DESIGN_KIT_WEBHOOK_SECRET`.
 - The checks of `doctor` in [Check the setup](#check-the-setup). An app that uses a deprecated option now gets a warning, which fails `doctor --strict`.
 - A killed `promote` or `add` no longer leaves files half changed. See [After a killed command](#after-a-killed-command) for its new diagnostics.

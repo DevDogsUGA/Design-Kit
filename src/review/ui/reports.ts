@@ -14,21 +14,23 @@ import type { StoryResult } from "./story-frame";
 const GATHER_MS = 250;
 /** Time until a check runs again after the server gave no answer. */
 const AGAIN_MS = 5000;
-/** How long an edit can come after the page that it makes old. */
-const LATE_MS = 5000;
-
-/** True when an edit that comes now can be about what this was sent for. */
-export const isLate = ({ at }: { at: number }): boolean =>
-  Date.now() - at < LATE_MS;
-
+/** Time until a result goes to the server again after a refusal for the moment. */
+const FOR_NOW_MS = 1000;
+/** How long a refused result waits for a restart before the reviewer hears it. */
+const PATIENCE_MS = 30_000;
 /** What a preview found in one variation. */
 export interface Report {
   item: Pick<ReviewItem, "id" | "file">;
   variation: VariationKey;
   result: Pick<StoryResult, "code" | "issues">;
+  /** The run of Storybook of the preview. */
+  run: number;
   /** The reviewer ran the check, and did not only open the preview. */
   isAsked?: boolean;
 }
+
+/** A variation whose check has to run. */
+export type AskedCheck = Pick<Report, "item" | "variation" | "isAsked">;
 
 /** The text of a check that stays open, because axe should have sent a report. */
 export const NO_AXE_REPORT = "Axe sent no report.";
@@ -40,10 +42,11 @@ const runsAgain = ({ item }: Report): Failure => ({
 
 /**
  * The later report, with what the server must still hear from an earlier one
- * about the same code: the reviewer's request, and a failed play function.
+ * about the same code and run: the reviewer's request and a failed play function.
  */
 function join(before: Report | undefined, report: Report): Report {
-  if (before?.result.code !== report.result.code) return report;
+  if (before?.run !== report.run || before.result.code !== report.result.code)
+    return report;
   const { result, isAsked } = report;
   const { issues } = result;
   return {
@@ -83,16 +86,20 @@ export function issuesOf(story: {
 }
 
 export interface ReportQueue {
-  add: (report: Report) => void;
   /**
-   * Opens the checks again whose results are only just sent. An edit came, so
-   * they can be about old code.
+   * The reviewer runs these checks. When Storybook starts again before all of
+   * them are saved, every check of the item runs again, because the edit behind
+   * the restart can have taken back the results that were saved.
    */
-  takeBack: (item: string) => void;
+  begin: (item: Report["item"], variations: readonly VariationKey[]) => void;
+  /** A variation of such a run gave no result in time. */
+  skip: (item: Report["item"], variation: VariationKey) => void;
+  add: (report: Report) => void;
   /** Sends everything now. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
   /** Takes the newest review. */
   update: (state: ReviewState) => void;
+  updateRun: (run: number) => void;
   stop: () => void;
 }
 
@@ -106,10 +113,32 @@ export function createReportQueue(
      * files, or another studio found something newer. So nobody may send them
      * again, and their checks must run again. A draft can have a new id.
      */
-    onUnsaved: (reports: Report[]) => void;
+    onUnsaved: (reports: AskedCheck[]) => void;
   },
 ): ReportQueue {
   let state: ReviewState | null = null;
+  let currentRun: number | null = null;
+  /** A refused item needs new previews, even if its review changes again. */
+  const parked = new Map<
+    string,
+    {
+      run: number;
+      reports: Map<string, Report>;
+      error: string;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  /** By item id, the first refusal since its last saved result. */
+  const refusedAt = new Map<string, number>();
+  /** By item id. What the reviewer asked for, until all of it is saved. */
+  const runs = new Map<
+    string,
+    {
+      item: Report["item"];
+      variations: Set<VariationKey>;
+      left: Set<VariationKey>;
+    }
+  >();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<Failure | null> | null = null;
   /** The last result of each variation that is not sent. */
@@ -117,11 +146,17 @@ export function createReportQueue(
   /** Results that are not saved, until the variation has a new one. */
   const unsaved = new Map<string, Report & { runsAgain: boolean }>();
   /** Why. The checks can run again when the review is newer than this. */
-  let failure: (Failure & { revision: number }) | null = null;
+  let failure:
+    | (Failure & {
+        revision: number;
+        isQuiet: boolean;
+        /** Only a restart can help, and it did not come in time. */
+        needsRestart?: boolean;
+      })
+    | null = null;
   let pause: ReturnType<typeof setTimeout> | undefined;
-  let recent: (Report & { at: number })[] = [];
 
-  const nameOf = ({ item, variation }: Report) => `${item.id} ${variation}`;
+  const nameOf = ({ item, variation }: AskedCheck) => `${item.id} ${variation}`;
   /** The variation has other code now, or its color scheme left the app. */
   const isOther = (now: ReviewState, { item, variation, result }: Report) =>
     now.items[item.id]?.code !== result.code ||
@@ -143,6 +178,11 @@ export function createReportQueue(
   function lose(report: Report) {
     unsaved.set(nameOf(report), { ...report, runsAgain: false });
   }
+  function settle(id: string, variations: readonly VariationKey[]) {
+    const known = runs.get(id);
+    for (const variation of variations) known?.left.delete(variation);
+    if (known?.left.size === 0) runs.delete(id);
+  }
   function runAgain() {
     clearTimeout(pause);
     if (failure) handlers.onFailure(null);
@@ -152,7 +192,47 @@ export function createReportQueue(
       unsaved.set(nameOf(report), { ...report, runsAgain: true });
     if (reports.length > 0) handlers.onUnsaved(reports);
   }
-  /** Everything about the first item that waits. */
+  function park(
+    item: string,
+    run: number,
+    batch: readonly Report[],
+    { error, isForNow }: { error: string; isForNow?: boolean },
+  ) {
+    const reports = new Map(batch.map((report) => [nameOf(report), report]));
+    for (const [name, report] of waiting)
+      if (report.item.id === item && report.run === run) {
+        reports.set(name, join(reports.get(name), report));
+        waiting.delete(name);
+      }
+    const since = refusedAt.get(item) ?? Date.now();
+    refusedAt.set(item, since);
+    const left = Math.max(0, since + PATIENCE_MS - Date.now());
+    const wait = isForNow ? Math.min(FOR_NOW_MS, left) : left;
+    clearTimeout(parked.get(item)?.timer);
+    const timer = setTimeout(() => endWait(item), wait);
+    parked.set(item, { run, reports, error, timer });
+  }
+  /** Tries again, or says after a while that nothing happened. */
+  function endWait(item: string) {
+    const held = parked.get(item);
+    if (!held) return;
+    parked.delete(item);
+    const since = refusedAt.get(item) ?? 0;
+    if (Date.now() - since < PATIENCE_MS) {
+      for (const [name, report] of held.reports) waiting.set(name, report);
+      void flush();
+      return;
+    }
+    refusedAt.delete(item);
+    for (const report of held.reports.values()) lose(report);
+    failure = {
+      error: `The check results of ${item} are not saved after 30 seconds. ${held.error} You can also press "Run checks".`,
+      revision: state?.revision ?? 0,
+      ...{ isQuiet: false, needsRestart: true },
+    };
+    handlers.onFailure(failure);
+  }
+  /** Everything about the first item that waits, from the same run. */
   function nextBatch(now: ReviewState) {
     for (const [name, report] of waiting)
       // The code changed since, and its previews load again.
@@ -164,8 +244,9 @@ export function createReportQueue(
           review,
           item: first.item.id,
           batch: [...waiting.values()].filter(
-            ({ item }) => item.id === first.item.id,
+            ({ item, run }) => item.id === first.item.id && run === first.run,
           ),
+          run: first.run,
         }
       : null;
   }
@@ -174,20 +255,32 @@ export function createReportQueue(
       take(undefined);
       const next = state && nextBatch(state);
       if (!next) return;
-      const { item, review, batch } = next;
+      const { item, review, batch, run } = next;
       for (const report of batch) waiting.delete(nameOf(report));
-      const outcome = await act({
-        type: "report-checks",
-        // The server wants the newest one. A result depends on the code only.
-        ...{ item, source: review.source },
-        results: batch.map(({ variation, result, isAsked }) => ({
-          variation,
-          issues: result.issues,
-          ...(isAsked && { isAsked }),
-        })),
-      });
+      const outcome = await act(
+        {
+          type: "report-checks",
+          // The server wants the newest one. A result depends on the code only.
+          ...{ item, source: review.source },
+          results: batch.map(({ variation, result, isAsked }) => ({
+            variation,
+            issues: result.issues,
+            ...(isAsked && { isAsked }),
+          })),
+        },
+        run,
+      );
       const now = outcome.state;
-      if (!outcome.ok) {
+      if (outcome.ok || !outcome.isStale) refusedAt.delete(item);
+      if (outcome.ok && run === (currentRun ?? run))
+        settle(
+          item,
+          batch.map(({ variation }) => variation),
+        );
+      if (!outcome.ok && outcome.isStale) {
+        if (currentRun !== null && currentRun > run) handlers.onUnsaved(batch);
+        else park(item, run, batch, outcome);
+      } else if (!outcome.ok) {
         for (const report of batch) {
           // A newer result can wait under the same name.
           const newer = waiting.get(nameOf(report));
@@ -206,6 +299,8 @@ export function createReportQueue(
             error: outcome.error,
             ...(outcome.details !== undefined && { details: outcome.details }),
             revision: now?.revision ?? Infinity,
+            // The checks run again by themselves, so nobody has to act.
+            isQuiet: outcome.isFromOldPreview === true,
           };
           clearTimeout(pause);
           // A poll brings no state when nothing changed.
@@ -220,43 +315,73 @@ export function createReportQueue(
     timer = undefined;
     running ??= sendAll().then(() => {
       running = null;
-      handlers.onFailure(failure);
+      const shown = failure?.isQuiet ? null : failure;
+      handlers.onFailure(shown);
       for (const [name, report] of unsaved)
         if (report.runsAgain && state && isOther(state, report))
           unsaved.delete(name);
       const [first] = unsaved.values();
-      return failure ?? (first ? runsAgain(first) : null);
+      return shown ?? (first ? runsAgain(first) : null);
     });
     return running;
   }
   function add(report: Report) {
     const name = nameOf(report);
+    const held = parked.get(report.item.id);
+    if (held && held.run === report.run) {
+      held.reports.set(name, join(held.reports.get(name), report));
+      return;
+    }
     const before = waiting.get(name) ?? unsaved.get(name);
     unsaved.delete(name);
     waiting.set(name, join(before, report));
     timer ??= setTimeout(() => void flush(), GATHER_MS);
   }
-
   return {
-    add(report) {
-      recent = [...recent.filter(isLate), { ...report, at: Date.now() }];
-      add(report);
+    begin(item, variations) {
+      const [asked, left] = [new Set(variations), new Set(variations)];
+      runs.set(item.id, { item, variations: asked, left });
     },
-    takeBack(item) {
-      for (const { at, ...report } of recent) {
-        if (report.item.id !== item || !isLate({ at })) continue;
-        const issues = [{ rule: UNCHECKED, text: "The code just changed." }];
-        const result = { ...report.result, issues };
-        // The reviewer asked for the check, and not for this.
-        add({ ...report, result, isAsked: false });
-      }
-      recent = recent.filter((report) => report.item.id !== item);
+    skip(item, variation) {
+      runs.get(item.id)?.variations.delete(variation);
+      settle(item.id, [variation]);
     },
+    add,
     flush,
     update: take,
+    updateRun(run) {
+      const isNew = currentRun !== null && run > currentRun;
+      currentRun = run;
+      for (const [item, held] of parked)
+        if (held.run < run) {
+          clearTimeout(held.timer);
+          parked.delete(item);
+          refusedAt.delete(item);
+          handlers.onUnsaved([...held.reports.values()]);
+        }
+      if (!isNew) return;
+      if (failure?.needsRestart) runAgain();
+      for (const known of runs.values()) {
+        const listed = state?.items[known.item.id]?.variations ?? [];
+        known.left = new Set([
+          ...known.variations,
+          ...listed.map(({ key }) => key),
+        ]);
+        const checks = [...known.left].map((variation) => ({
+          ...{ item: known.item, variation },
+          isAsked: known.variations.has(variation),
+        }));
+        for (const name of checks.map(nameOf)) {
+          const report = unsaved.get(name);
+          if (report) unsaved.set(name, { ...report, runsAgain: true });
+        }
+        handlers.onUnsaved(checks);
+      }
+    },
     stop() {
       clearTimeout(timer);
       clearTimeout(pause);
+      for (const { timer } of parked.values()) clearTimeout(timer);
     },
   };
 }

@@ -2,20 +2,25 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { setTimeout as wait } from "node:timers/promises";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DesignKitConfig } from "../../src/core/config";
 import type { AppFiles } from "../../src/review/book";
 import type { ReviewState } from "../../src/review/contract";
+import { PREVIEW_FILES_PATH } from "../../src/review/frame-messages";
 import { type ReviewServer, startReviewServer } from "../../src/review/server";
 import { readSettings } from "../../src/review/settings";
-import { REVIEW_PROPS_PATH } from "../../src/storybook/review-plugin";
+import { REVIEW_PROPS_PATH } from "../../src/storybook/review-settings";
 
+/** The page of the button has not said what it loaded. */
+let isPageSilent = false;
 const index = {
   entries: {
     "ui-button--default": {
@@ -117,6 +122,20 @@ beforeAll(async () => {
       response.end(JSON.stringify(index));
     else if (incoming.url === `${REVIEW_PROPS_PATH}?id=ui-button%26x`)
       response.end('{"argTypes":{}}');
+    else if (incoming.url === PREVIEW_FILES_PATH)
+      response.end(
+        JSON.stringify({
+          ...{ events: [], extensions: [] },
+          files: isPageSilent
+            ? []
+            : [
+                {
+                  file: join(app, "src/ui/button.stories.tsx"),
+                  stories: ["ui-button--default"],
+                },
+              ],
+        }),
+      );
     else response.end("not json");
   });
   await new Promise<void>((done) => storybook.listen(0, "127.0.0.1", done));
@@ -160,7 +179,7 @@ describe("the review server", () => {
       for (const path of [
         ...["project", "review", "review/approval", "review/withdrawal"],
         "props",
-        ...["settings", "settings/reopened", "site"],
+        ...["settings", "settings/reopened", "site", "storybook"],
       ]) {
         const closed = await get(`/_design-kit/${path}`, headers);
         expect(closed.status).toBe(401);
@@ -237,7 +256,13 @@ describe("the review server", () => {
     // The id is one value, so it cannot add a parameter.
     const props = await get("/_design-kit/props?id=ui-button%26x");
     expect(await props.json()).toEqual({ argTypes: {} });
-    expect((await get("/_design-kit/props?id=other")).status).toBe(502);
+    expect((await get("/_design-kit/props?id=ui-button")).status).toBe(502);
+  });
+  it("gives no error for the prop types of an item that is gone", async () => {
+    // The studio can ask for an item that left the app during a restart.
+    const props = await get("/_design-kit/props?id=ui-gone");
+    expect(props.status).toBe(200);
+    expect(await props.json()).toEqual({ argTypes: {} });
   });
   it("gives the review, and nothing when it did not change", async () => {
     const response = await get("/_design-kit/review");
@@ -272,7 +297,8 @@ describe("the review server", () => {
       variations: ["default/phone/dark"],
       isApproved: true,
     };
-    const response = await post(action);
+    const run = { "x-design-kit-run": "0" };
+    const response = await post(action, run);
     expect(response.status).toBe(200);
     const result = (await response.json()) as {
       ok: boolean;
@@ -285,13 +311,95 @@ describe("the review server", () => {
         .map(({ key }) => key),
     ).toEqual(["default/phone/dark"]);
     // A refusal by the rules is an answer, not an HTTP error.
-    const refused = await post({ ...action, item: "x" });
+    const refused = await post({ ...action, item: "x" }, run);
     expect(refused.status).toBe(200);
     expect(await refused.json()).toMatchObject({
       ok: false,
       error: 'There is no item "x".',
       state: { reviewer: "Ada" },
     });
+  });
+  it("counts nothing from a preview of the Storybook before a restart", async () => {
+    const state = async () => {
+      const response = await get("/_design-kit/review");
+      return (await response.json()) as ReviewState;
+    };
+    const run = async () => (await get("/_design-kit/storybook")).json();
+    const about = async () => ({
+      item: "ui-button",
+      source: (await state()).items["ui-button"]?.source,
+    });
+    const mark = {
+      type: "mark-variations",
+      variations: ["default/phone/dark"],
+    };
+    const seen = [
+      { ...mark, ...(await about()), isApproved: true },
+      {
+        ...{ type: "report-checks", ...(await about()) },
+        results: [{ variation: "default/phone/dark", issues: [] }],
+      },
+      { type: "approve", ...(await about()), plan: "x" },
+    ];
+    const send = (action: unknown, run: string) =>
+      post(action, { "x-design-kit-run": run });
+    expect(await run()).toEqual({ run: 0, isStarting: false });
+    expect((await send(seen[0], "0")).status).toBe(200);
+
+    const { storybook: address } = (await (
+      await get("/_design-kit/project")
+    ).json()) as { storybook: string };
+    server.restartStorybook();
+    expect(await run()).toEqual({ run: 1, isStarting: true });
+    // While Storybook starts again, actions that depend on previews are refused
+    // for the new run and without the header; taking back checks or marks stays allowed.
+    const headerSets: Record<string, string>[] = [
+      { "x-design-kit-run": "1" },
+      {},
+    ];
+    for (const action of seen) {
+      for (const headers of headerSets) {
+        const refused = await post(action, headers);
+        expect(refused.status).toBe(200);
+        expect(await refused.json()).toEqual({
+          ok: false,
+          error: expect.stringMatching(/^Storybook started again/),
+          isFromOldPreview: true,
+        });
+      }
+    }
+    const takeBackCheck = {
+      type: "report-checks",
+      ...(await about()),
+      results: [
+        {
+          variation: "default/phone/dark",
+          issues: [{ rule: "unchecked", text: "The code just changed." }],
+        },
+      ],
+    };
+    expect(await (await send(takeBackCheck, "1")).json()).toMatchObject({
+      ok: true,
+    });
+    for (const isRunning of [false, true]) {
+      if (isRunning) server.setStorybook(address);
+      for (const action of seen) {
+        const refused = await send(action, "0");
+        expect(refused.status).toBe(200);
+        expect(await refused.json()).toEqual({
+          ok: false,
+          error: expect.stringMatching(/^Storybook started again/),
+          isFromOldPreview: true,
+        });
+      }
+      // The rest of the review goes on. Taking back is always safe.
+      expect((await state()).items["ui-button"]).toBeDefined();
+      const back = { ...mark, ...(await about()), isApproved: false };
+      expect((await send(back, "0")).status).toBe(200);
+    }
+    expect(await run()).toEqual({ run: 1, isStarting: false });
+    const again = { ...mark, ...(await about()), isApproved: true };
+    expect((await send(again, "1")).status).toBe(200);
   });
   it("refuses an action from another page or without the cookie", async () => {
     const action = { type: "send-feedback", comments: [], changes: [] };
@@ -504,4 +612,179 @@ describe("the review server", () => {
       code: "EADDRINUSE",
     });
   });
+  it("takes back every saved check and mark after an installed package changes", async () => {
+    const storybookAddress = storybook.address();
+    if (!storybookAddress || typeof storybookAddress === "string")
+      throw new Error("Storybook did not listen.");
+    const address = `http://127.0.0.1:${storybookAddress.port}`;
+    const installed = join(app, "node_modules/dep/index.js");
+    mkdirSync(join(app, "node_modules/dep"), { recursive: true });
+    writeFileSync(installed, "1");
+    const following = await startReviewServer({
+      ...options(0),
+      followPreviews: true,
+    });
+    try {
+      const entered = await fetch(following.url, { redirect: "manual" });
+      const signedIn = entered.headers.get("set-cookie")?.split(";")[0] ?? "";
+      const send = async (action: object, run?: string) => {
+        const answer = await fetch(`${following.origin}/_design-kit/review`, {
+          method: "POST",
+          headers: {
+            ...{ cookie: signedIn, origin: following.origin },
+            "content-type": "application/json",
+            ...(run !== undefined && { "x-design-kit-run": run }),
+          },
+          body: JSON.stringify(action),
+        });
+        return answer.json();
+      };
+      const item = "ui-button";
+      const variation = "default/phone/dark";
+      const variationOf = ({ items }: ReviewState) =>
+        items[item]?.variations.find(({ key }) => key === variation);
+      await following.beforeStart();
+      following.setStorybook(address);
+      const state = await following.book.readState();
+      const source = state.items[item]?.source ?? "";
+      const mark = {
+        ...{ type: "mark-variations", item, source, isApproved: true },
+        variations: [variation],
+      };
+      // The studio always knows the run. Nobody can say what another one saw.
+      expect(await send(mark)).toMatchObject({ isFromOldPreview: true });
+      expect(await send(mark, "0")).toMatchObject({ ok: true });
+      const checks = {
+        ...{ type: "report-checks", item, source },
+        results: [{ variation, issues: [] }],
+      };
+      expect(await send(checks, "0")).toMatchObject({ ok: true });
+      const marked = { isApproved: true, issues: [] };
+      const before = await following.book.readState();
+      expect(variationOf(before)).toMatchObject(marked);
+
+      // A restart alone changes nothing that the previews show.
+      following.restartStorybook();
+      await following.beforeStart();
+      following.setStorybook(address);
+      expect(variationOf(await following.book.readState())).toMatchObject(
+        marked,
+      );
+
+      writeFileSync(installed, "2.0");
+      expect(await send(mark, "1")).toMatchObject({
+        ...{ ok: false, isStale: true },
+        error: expect.stringContaining("node_modules/dep changed"),
+      });
+      following.restartStorybook();
+      await following.beforeStart();
+      following.setStorybook(address);
+      const after = await following.book.readState();
+      expect(after.items[item]?.source).toBe(source);
+      expect(variationOf(after)).toMatchObject({
+        isApproved: false,
+        issues: null,
+      });
+      expect(await send(mark, "2")).toMatchObject({ ok: true });
+
+      // Storybook ends while the click waits for the page. The page runs a check
+      // again only when the answer has no state.
+      isPageSilent = true;
+      const late = send(checks, "2");
+      await wait(300);
+      following.restartStorybook();
+      expect(await late).toEqual({
+        ok: false,
+        error: expect.stringMatching(/^Storybook started again/),
+        isFromOldPreview: true,
+      });
+    } finally {
+      isPageSilent = false;
+      await following.close();
+    }
+  });
+  it("restarts only for an item that needs a result", async () => {
+    const address = storybook.address();
+    if (!address || typeof address === "string")
+      throw new Error("Storybook did not listen.");
+    const restarts = vi.fn();
+    const following = await startReviewServer({
+      ...options(0),
+      followPreviews: true,
+      onRestart: restarts,
+    });
+    const entered = await fetch(following.url, { redirect: "manual" });
+    const cookie = entered.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const item = "ui-button";
+    const story = join(app, "src/ui/button.stories.tsx");
+    const before = readFileSync(story, "utf8");
+    const src = join(app, "src");
+    const replace = (file: string, text: string) => {
+      const temp = join(src, ".new-file");
+      writeFileSync(temp, text);
+      renameSync(temp, file);
+    };
+    const poll = async (shown = "") => {
+      const query = new URLSearchParams({ studio: "one", item: shown });
+      const response = await fetch(
+        `${following.origin}/_design-kit/storybook?${query}`,
+        {
+          headers: { cookie },
+        },
+      );
+      return response.json();
+    };
+    try {
+      await following.beforeStart();
+      following.setStorybook(`http://127.0.0.1:${address.port}`);
+      async function send(type: "mark-variations" | "report-checks") {
+        const { items } = await following.book.readState();
+        const variation = "default/phone/dark";
+        const answer = await fetch(`${following.origin}/_design-kit/review`, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: following.origin,
+            "content-type": "application/json",
+            "x-design-kit-run": "0",
+          },
+          body: JSON.stringify({
+            ...{ item, type, source: items[item]?.source },
+            ...(type === "mark-variations"
+              ? { isApproved: true, variations: [variation] }
+              : { results: [{ variation, issues: [] }] }),
+          }),
+        });
+        return answer.json();
+      }
+      await poll(item);
+      for (const version of [1, 2]) {
+        replace(join(src, "card.tsx"), `export const Card = ${version};`);
+        replace(join(src, "card.css"), `.card { order: ${version}; }`);
+        replace(join(src, "utils.ts"), `export const util = ${version};`);
+        expect(await send("mark-variations")).toMatchObject({ ok: true });
+        await wait(1000);
+        expect(restarts).not.toHaveBeenCalled();
+        await poll(item);
+      }
+      await poll();
+      replace(story, before + "// edited off screen");
+      await wait(1600);
+      expect(restarts).not.toHaveBeenCalled();
+      // The studio keeps this result until the restart.
+      expect(await send("report-checks")).toMatchObject({
+        ok: false,
+        isStale: true,
+      });
+      await vi.waitFor(() => expect(restarts).toHaveBeenCalledOnce(), {
+        timeout: 2000,
+      });
+      expect(await poll(item)).toMatchObject({ run: 1, isStarting: true });
+    } finally {
+      await following.close();
+      writeFileSync(story, before);
+      for (const path of ["card.tsx", "card.css", "utils.ts"])
+        rmSync(join(src, path), { force: true });
+    }
+  }, 10_000);
 });

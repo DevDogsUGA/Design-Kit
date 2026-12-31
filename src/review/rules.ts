@@ -39,10 +39,12 @@ import {
 } from "./contract";
 import { createGraph, type ItemGraph } from "./graph";
 import { listFileChanges, missingFor, missingTexts } from "./file-changes";
+import type { FileList } from "./file-list";
 import type { ReviewItem, ReviewStory } from "./items";
 import { findEarlierMoves, listMoves, type SavedMove } from "./moves";
 import {
   applyAnswer,
+  isAboutNow,
   isTesting,
   passedOnlyInTest,
   type PlayAnswer,
@@ -117,6 +119,11 @@ export interface Facts {
   hasValidDesigns: boolean;
   /** As in `PlacedDesigns`. */
   blocked: Record<string, string[]>;
+  /**
+   * The names of the saved lists whose files all have the saved content. A mark
+   * or a check counts only with these. Missing when nobody follows the previews.
+   */
+  currentLists?: ReadonlySet<string>;
 }
 
 // ---- What people and previews said
@@ -138,6 +145,11 @@ export interface SavedReview extends SavedThreads {
   lastEvent: number;
   /** Null until there is something to compare. */
   seen: SeenReview | null;
+  /**
+   * The files behind the marks and the checks, by the name of the list. Many
+   * entries have the same shared files, so each list is here once.
+   */
+  lists: Record<string, FileList>;
 }
 
 /** What agents saw when the last event was worked out. See `events.ts`. */
@@ -178,6 +190,12 @@ export interface Progress {
 export interface Stamp {
   source: string;
   devices: Record<Device, DeviceSize>;
+  /**
+   * Names in `SavedReview.lists`: the files behind the previews that `source`
+   * does not have. An entry without them does not count in a review that
+   * follows the previews.
+   */
+  lists?: string[];
 }
 
 export interface SavedApprovals extends Stamp {
@@ -227,6 +245,7 @@ export const EMPTY_REVIEW: SavedReview = {
   events: [],
   lastEvent: 0,
   seen: null,
+  lists: {},
 };
 
 /**
@@ -536,7 +555,7 @@ function applyRules(
     const isUsable =
       checks &&
       checks.isThemed === isThemed(facts) &&
-      checks.source === own(facts.sources, id)?.source;
+      isAboutNow(facts, id, checks);
     return keys.map((variation) => {
       const { key, story, device, theme } = variation;
       const issues =
@@ -583,7 +602,7 @@ function applyRules(
         : undefined;
     const isUsable =
       entry &&
-      entry.source === own(facts.sources, id)?.source &&
+      isAboutNow(facts, id, entry) &&
       (entry.isThemed ?? isThemed(facts)) === isThemed(facts);
     const answer =
       isUsable && !(inFile && timeOf(inFile) > entry.at) ? entry : inFile;
@@ -1185,7 +1204,9 @@ function listFailures(
         .filter((issue) => !issue.isWaived && !isTesting(issue))
         .map(({ rule }) => rule)
         // Axe does not run on an MDX page. It only has to load.
-        .filter((rule) => kind !== "docs" || rule === "error"),
+        .filter(
+          (rule) => kind !== "docs" || rule === "error" || rule === UNCHECKED,
+        ),
     );
     return [...rules].map((rule) => failureText(rule, name));
   });

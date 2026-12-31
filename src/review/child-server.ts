@@ -22,6 +22,7 @@ export async function startChildServer({
   port,
   path,
   signal,
+  check = (response) => response.ok,
   fail,
 }: {
   /** For the messages. */
@@ -31,9 +32,15 @@ export async function startChildServer({
   cwd: string;
   env: Readonly<Record<string, string>>;
   port: number;
-  /** Any answer to this path means that the server is up. */
+  /** Path polled to check whether the server is ready. */
   path: string;
   signal: AbortSignal;
+  /** Verifies that the HTTP answer came from this child server. */
+  check?: (
+    response: Response,
+    output: () => string,
+    signal: AbortSignal,
+  ) => boolean | Promise<boolean>;
   /** Makes the error of a server that did not start. */
   fail: (message: string) => Error;
 }): Promise<ChildServer> {
@@ -53,9 +60,11 @@ export async function startChildServer({
   const lastLines = () =>
     output.trim().split("\n").slice(-OUTPUT_LINES).join("\n");
   let done = false;
+  const childExited = new AbortController();
   const exited = new Promise<string>((resolve) => {
     const finish = (text: string) => {
       done = true;
+      childExited.abort();
       resolve(text);
     };
     child.once("error", (error) => finish(error.message));
@@ -69,6 +78,7 @@ export async function startChildServer({
 
   const origin = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + START_TIMEOUT_MS;
+  const waitSignal = AbortSignal.any([signal, childExited.signal]);
   try {
     while (!signal.aborted) {
       if (done) throw fail(`${name} did not start.\n${await exited}`);
@@ -76,14 +86,19 @@ export async function startChildServer({
         throw fail(
           `${name} did not answer in ${START_TIMEOUT_MS / 1000} seconds.\n${lastLines()}`,
         );
-      const answered = await fetch(origin + path, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-      }).then(
-        () => true,
-        () => false,
-      );
-      if (answered) return { origin, exited, stop };
-      await sleep(200);
+      const attempt = AbortSignal.any([
+        waitSignal,
+        AbortSignal.timeout(30_000),
+      ]);
+      const answered = await Promise.race([
+        exited.then(() => false),
+        fetch(origin + path, { signal: attempt })
+          .then((response) => check(response, () => output, attempt))
+          .catch(() => false),
+      ]);
+      if (answered && !waitSignal.aborted) return { origin, exited, stop };
+      if (!done)
+        await sleep(200, undefined, { signal: waitSignal }).catch(() => {});
     }
     throw fail(`${name} was stopped while it started.`);
   } catch (error) {

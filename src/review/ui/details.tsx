@@ -59,7 +59,7 @@ export function Details({
   onStory: (slug: string, event: MouseEvent) => void;
   onArgs: (args: Args) => void;
 }) {
-  const { project, state, site } = useStudio();
+  const { project, state, site, storybook } = useStudio();
   const isOnSite = shown !== null;
   const pages = pagesOf(item.id, site.pages);
   // A design of the item is another component of the app's Storybook.
@@ -70,6 +70,7 @@ export function Details({
     state !== null && (state.approving?.item === item.id || !review);
   const docgen = useProps(
     item.kind === "component" && !isMoving && !isOnSite ? component : null,
+    storybook.run,
   );
   const page = item.kind === "docs" ? "docs" : "story";
   return (

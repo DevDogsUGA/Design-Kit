@@ -313,7 +313,7 @@ function Next({
   approval,
   onApprove,
 }: ReviewPanelProps) {
-  const { project, links } = useStudio();
+  const { project, links, storybook } = useStudio();
   if (review.status === "approved")
     return (
       <StudioLink className="button" href={links.library(item)}>
@@ -321,7 +321,11 @@ function Next({
       </StudioLink>
     );
   const open = firstOpenStep(review);
-  const reason = review.missing.find((missing) => missing.step === open)?.text;
+  const reason =
+    review.missing.find((missing) => missing.step === open)?.text ??
+    (open === "approve" && step === "approve" && storybook.isStarting
+      ? "Storybook is starting again."
+      : undefined);
   const go = (label: string) =>
     step !== open && (
       <StudioLink className="button primary" href={links.review(item, open)}>

@@ -168,6 +168,8 @@ const studio = async (init: RequestInit = {}): Promise<unknown> =>
       headers: {
         ...{ cookie, origin: server.origin },
         "content-type": "application/json",
+        // The previews of the first Storybook.
+        "x-design-kit-run": "0",
       },
     })
   ).json();

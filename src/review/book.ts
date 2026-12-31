@@ -18,7 +18,10 @@ import {
   authorOf,
   type BookAction,
   changedText,
+  dependsOnPreviews,
+  dropUnusedLists,
   keepApproval,
+  moveLists,
   type MovedSource,
   moveSources,
   refuseActor,
@@ -48,9 +51,11 @@ import { createDesignFileReader } from "./design-file";
 import { placeDesigns } from "./designs";
 import { recordEvents, seenNow } from "./events";
 import { changedFiles } from "./file-changes";
+import type { ChangedFile, ItemFiles, ItemLists, Look } from "./item-files";
 import { listItems, type ReviewItem } from "./items";
 import { createMergedReader } from "./merged";
 import { listPlayTests, saveAnswers } from "./play-answers";
+import type { PreviewRequest, PreviewStatus } from "./preview-restarts";
 import { mergeDevices } from "./project";
 import { readReviewer as readGitReviewer } from "./reviewer";
 import {
@@ -76,7 +81,11 @@ import type {
 } from "./settings-form";
 import type { SitePage, SiteRoute } from "./site";
 import { readPages } from "./site-pages";
-import { createSourceReader, type SourceReader } from "./sources";
+import {
+  createSourceReader,
+  type ShownSourceReader,
+  type SourceReader,
+} from "./sources";
 import { createStoryTester, type StoryTesterOptions } from "./story-tests";
 import {
   type ApprovalLock,
@@ -86,6 +95,10 @@ import {
 import { followMoves, waitingComments } from "./moves";
 import { own } from "./values";
 
+export const OLD_PREVIEW =
+  "Storybook started again, so the preview can show old code. Look at the new preview, then try again.";
+const NO_REPORT =
+  "Storybook did not say which files the preview has loaded, so nothing was saved. Try again.";
 const UNVERIFIED =
   "The app's files change at the moment. Try again when the approval or the command ends.";
 const NOT_READY =
@@ -99,14 +112,27 @@ const RETURN_POLL_MS = 100;
 const EVENT_POLL_MS = 1000;
 /** How often one request reads the app again after a killed command. */
 const MAX_READS = 3;
+/** How long an action waits for the pages to say what they have loaded. */
+const REPORT_MS = 2500;
+const REPORT_POLL_MS = 100;
 
 export type { Actor } from "./actions";
 
 export interface ReviewBook {
   /** An agent does not see the drafts and unsent comments of the reviewer. */
   readState: (actor?: Actor) => Promise<ReviewState>;
+  /** Checks items for a restart while no approval is moving files. */
+  inspectPreviews: (
+    items: readonly PreviewRequest[],
+    inspect: (previews: readonly PreviewStatus[]) => void,
+  ) => Promise<void>;
   /** Resolves when the action is saved. An approval can take minutes. */
-  act: (action: BookAction, actor: Actor) => Promise<ActionResult>;
+  act: (
+    action: BookAction,
+    actor: Actor,
+    /** False after Storybook started again since the reviewer looked. */
+    isSameRun?: () => boolean,
+  ) => Promise<ActionResult>;
   /** An agent says that a sent change is in the code. */
   markAddressed: (
     change: { decision: string; text: string; version?: string },
@@ -160,7 +186,7 @@ export interface EventAnswer {
 export interface AppFiles {
   createSourceReader: (
     options: Parameters<typeof createSourceReader>[0],
-  ) => SourceReader;
+  ) => SourceReader & Partial<ShownSourceReader>;
   readApprovals: typeof readApprovals;
   planApproval: typeof planApproval;
   runApproval: typeof runApproval;
@@ -177,8 +203,20 @@ const APP_FILES: AppFiles = {
   removeApproval,
 };
 
+/** What says whether a result from a preview can count. */
+export interface FollowedPreviews {
+  files: ItemFiles;
+  /** Asks what the previews have loaded. False when nobody answers. */
+  refresh: () => Promise<boolean>;
+  requestRestart?: (item: string) => void;
+  /** Shorter in tests. */
+  reportMs?: number;
+}
+
 export interface ReviewBookOptions {
   appDir: string;
+  /** Without it, every mark counts for the files of its item. */
+  previews?: FollowedPreviews;
   config: DesignKitConfig;
   /** Storybook's index.json. */
   readIndex: () => Promise<unknown>;
@@ -195,6 +233,26 @@ interface Snapshot {
   /** Changes with every file behind the facts. */
   fingerprint: string;
   problems: string[];
+  followed: Followed | null;
+}
+
+/** The files behind the previews, as one look found them. */
+interface Followed {
+  at: number;
+  lists: ItemLists;
+  /** The names of the saved lists that this has compared with the disk. */
+  known: Set<string>;
+  /** The ones that are the same. `Facts.currentLists` is this set. */
+  current: Set<string>;
+}
+
+/** What a decision about one item needs from the previews. */
+interface Asked {
+  isAnswered: boolean;
+  /** When the action came. */
+  at: number;
+  /** A file that a preview began to load before the action, and still loads. */
+  openFile: string | null;
 }
 
 interface Current {
@@ -214,7 +272,7 @@ interface Current {
 }
 
 export function createReviewBook(options: ReviewBookOptions): ReviewBook {
-  const { appDir, readIndex, files = APP_FILES } = options;
+  const { appDir, readIndex, previews, files = APP_FILES } = options;
   const store = createReviewStore(appDir);
   const readDesigns = createDesignFileReader(appDir);
   const readMerged = createMergedReader(appDir, options.runCommand);
@@ -239,6 +297,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   let lastFingerprint = "";
   let hasAgent = false;
   let approving: ReviewState["approving"] = null;
+  /** The studio needs a moment after an approval to name the next item. */
+  let approvalEndedAt = 0;
   /**
    * What the app looked like when the approval began. It moves files, and until
    * it ends the app is in a state that means nothing for a review.
@@ -278,6 +338,23 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     queue = result.catch(() => {});
     return result;
   }
+  let arrivals: Promise<unknown> = Promise.resolve();
+  /**
+   * Waits for the previews before the job is in the queue, so other requests
+   * get their answer. A later action still waits for every earlier one.
+   */
+  function enqueueAfter<T>(
+    asking: Promise<Asked>,
+    job: (asked: Asked) => Promise<T>,
+  ): Promise<T> {
+    const entered = arrivals.then(async () => {
+      const asked = await asking;
+      // Inside an object, because this must not wait for the end of the job.
+      return { result: enqueue(() => job(asked)) };
+    });
+    arrivals = entered.catch(() => {});
+    return entered.then(({ result }) => result);
+  }
   let reading: Promise<Current> | null = null;
   /** Requests that arrive together share one answer. */
   function readCurrent(): Promise<Current> {
@@ -305,7 +382,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           const { facts, reviewer } = current.snapshot;
           const by = authorOf(nameActor({ role: "reviewer" }, reviewer));
           let isSaved = false;
-          const stored = await store.update((saved, approvingElsewhere) => {
+          const stored = await update(current, (saved, approvingElsewhere) => {
             if (approvingElsewhere !== null) return saved;
             const next = saveAnswers(createReview(facts, saved), test, answers);
             isSaved = next !== saved;
@@ -315,7 +392,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
               ? recordEvents(facts, saved, next, cause, Date.now())
               : saved;
           });
-          publish(current.snapshot, stored, current);
+          await publish(current.snapshot, stored, current);
           return isSaved;
         }),
       ),
@@ -354,6 +431,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     ]);
     const merged = await readMerged(found.contents);
     const read = await sources.read(placed.items);
+    const followed = await follow(placed.items, read, current);
     const compared = await readDesignSources(placed);
     const built = new Set(
       placed.items.flatMap(({ isBuilt, file }) => (isBuilt ? [file] : [])),
@@ -407,8 +485,10 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         current.colorSchemes ?? detectColorSchemes(appDir, current.paths.theme),
       hasValidDesigns: placed.designProblem === null,
       blocked: placed.blocked,
+      ...(followed && { currentLists: followed.current }),
     };
     return {
+      followed,
       facts,
       config: current,
       reviewer,
@@ -420,6 +500,106 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         ...found.problems,
       ],
     };
+  }
+
+  /** Null when nobody follows the previews. */
+  async function follow(
+    items: readonly ReviewItem[],
+    read: Awaited<ReturnType<SourceReader["read"]>>,
+    current: DesignKitConfig,
+  ): Promise<Followed | null> {
+    if (!previews) return null;
+    const at = Date.now();
+    const reader = { readShown: sources.readShown ?? readNothingShown };
+    return {
+      ...{ at, known: new Set<string>(), current: new Set<string>() },
+      lists: await previews.files.read(items, read, reader, current),
+    };
+  }
+
+  /** Compares the saved lists that nobody has compared for this snapshot. */
+  async function compareLists(
+    { followed }: Snapshot,
+    saved: SavedReview,
+  ): Promise<void> {
+    if (!followed) return;
+    for (const [name, list] of Object.entries(saved.lists)) {
+      if (followed.known.has(name)) continue;
+      if (await followed.lists.isCurrent(list)) followed.current.add(name);
+      followed.known.add(name);
+    }
+  }
+
+  /**
+   * As `store.update`. Another studio can have saved a list that this one has
+   * not compared. Its marks would look old, so this compares it first.
+   */
+  async function update(
+    { snapshot }: Pick<Current, "snapshot">,
+    change: Parameters<typeof store.update>[0],
+  ): Promise<StoredReview> {
+    for (;;) {
+      let isKnown = true;
+      const stored = await store.update((saved, approvingElsewhere) => {
+        const { followed } = snapshot;
+        isKnown =
+          !followed ||
+          Object.keys(saved.lists).every((name) => followed.known.has(name));
+        return isKnown ? change(saved, approvingElsewhere) : saved;
+      });
+      if (isKnown) return stored;
+      await compareLists(snapshot, stored.saved);
+    }
+  }
+
+  /**
+   * Asks for everything that a decision about the item needs. It starts when the
+   * action comes, and the actions that wait share the look at the packages.
+   */
+  async function askPreviews(action: BookAction): Promise<Asked> {
+    const at = Date.now();
+    const id = "item" in action ? action.item : null;
+    if (!previews || !dependsOnPreviews(action))
+      return { isAnswered: true, at, openFile: null };
+    const { files, refresh: ask, reportMs = REPORT_MS } = previews;
+    async function waitForReport(): Promise<boolean> {
+      for (;;) {
+        if (!(await ask())) return false;
+        const item = last?.facts.items.find((other) => other.id === id);
+        if (!item || Date.now() - at >= reportMs) return true;
+        if (files.hasReport(item) && !files.isLoading(at)) return true;
+        await sleep(REPORT_POLL_MS);
+      }
+    }
+    const isAnswered = await waitForReport();
+    const openFile = files.openFile(at);
+    // A page can show a package from before a change that came before its answer.
+    if (isAnswered) await files.look();
+    return { isAnswered, at, openFile };
+  }
+
+  /** The files behind an item now, also while an approval holds the snapshot. */
+  async function lookAt(
+    { snapshot }: Current,
+    id: string,
+    since: number,
+  ): Promise<Look | null> {
+    const { followed, facts, config: current } = snapshot;
+    if (!followed) return null;
+    const now =
+      followed.at >= since
+        ? followed
+        : await follow(facts.items, await sources.read(facts.items), current);
+    return now && now.lists.describe(id, since || Date.now());
+  }
+
+  /** The lists of a mark that is saved now are about the files of now. */
+  function noteCurrent({ followed }: Snapshot, saved: SavedReview): void {
+    for (const name of followed ? Object.keys(saved.lists) : [])
+      if (!followed?.known.has(name)) {
+        followed?.known.add(name);
+        followed?.current.add(name);
+      }
   }
 
   /**
@@ -503,7 +683,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       return publish(last ?? snapshot, stored);
     }
     last = snapshot;
-    const current = publish(snapshot, noted, { isVerified: true });
+    const current = await publish(snapshot, noted, { isVerified: true });
     noteDrafts(current);
     return current;
   }
@@ -547,7 +727,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     if (!(await hasSameApprovals(snapshot))) return null;
     try {
       let isCurrent = false;
-      const noted = await store.update((saved, approvingElsewhere) => {
+      const noted = await update({ snapshot }, (saved, approvingElsewhere) => {
         isCurrent =
           approvingElsewhere === null && hasSameItems(saved, stored.saved);
         return isCurrent ? note(saved) : saved;
@@ -565,7 +745,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   }
 
   /** Gives the state its revision, which grows when anything changed. */
-  function publish(
+  async function publish(
     snapshot: Snapshot,
     stored: StoredReview,
     {
@@ -573,8 +753,9 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       running = null,
       isVerified = false,
     }: Partial<Pick<Current, "unrecovered" | "running" | "isVerified">> = {},
-  ): Current {
+  ): Promise<Current> {
     const { facts } = snapshot;
+    await compareLists(snapshot, stored.saved);
     const review = createReview(facts, stored.saved);
     const content: Omit<ReviewState, "revision"> = {
       reviewer: snapshot.reviewer,
@@ -650,22 +831,55 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return error === null ? { ok: true, state } : { ok: false, error, state };
   };
 
-  async function run(action: BookAction, actor: Actor): Promise<ActionResult> {
+  /** Why nothing from the preview counts now. Null when it can count. */
+  const refuseStale = (
+    current: Current,
+    look: Look | null,
+  ): Extract<ActionResult, { ok: false }> | null =>
+    look?.change
+      ? {
+          ...fail(current, staleText(look.change)),
+          isStale: true,
+          ...(look.isForNow && { isForNow: true }),
+        }
+      : null;
+
+  /** The preview of the click is gone, whatever else is true now. */
+  const refuseOld = (
+    current: Current,
+  ): Extract<ActionResult, { ok: false }> => ({
+    ...fail(current, OLD_PREVIEW),
+    isFromOldPreview: true,
+  });
+
+  async function run(
+    action: BookAction,
+    actor: Actor,
+    isSameRun: () => boolean,
+  ): Promise<ActionResult> {
     const refusal = refuseActor(actor, action);
     if (refusal !== null) return answer(await readCurrent(), actor, refusal);
+    // Another action can wait before this one, and shares the look.
+    const asking = askPreviews(action);
+    // An earlier action can wait longer than this look takes to fail.
+    asking.catch(() => {});
     switch (action.type) {
       case "approve":
-        return approve(action);
+        return approve(action, asking, isSameRun);
       case "withdraw":
-        return enqueue(() => withdraw(action));
+        return enqueueAfter(asking, () => withdraw(action));
       default:
-        return enqueue(() => save(action, actor));
+        return enqueueAfter(asking, (asked) =>
+          save(action, actor, asked, isSameRun),
+        );
     }
   }
 
   async function save(
     action: SavedAction,
     actor: Actor,
+    asked: Asked,
+    isSameRun: () => boolean,
   ): Promise<ActionResult> {
     const current = await refresh();
     const isJudgment =
@@ -675,35 +889,60 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     // What this studio read can still go back, and an event would tell about it.
     if (last === null && !current.isVerified)
       return answer(current, actor, blockedText(current) ?? UNVERIFIED);
+    const needsPreview = dependsOnPreviews(action);
+    // A Storybook that ends gives no answer either.
+    if (needsPreview && !isSameRun()) return refuseOld(current);
+    if (!asked.isAnswered) return fail(current, NO_REPORT);
+    // The marks that stay after one is taken back need their lists too.
+    const look =
+      isJudgment && current.review.item(action.item)
+        ? await lookAt(current, action.item, asked.at)
+        : null;
+    if (isJudgment && needsPreview && look) {
+      const refused = refuseStale(current, look);
+      if (refused) {
+        previews?.requestRestart?.(action.item);
+        return refused;
+      }
+      // The page can ask for more files after this one, and the mark would not
+      // have them on its list. A restart does not help.
+      if (asked.openFile !== null)
+        return {
+          ...fail(current, loadingText(asked.openFile)),
+          ...{ isStale: true, isForNow: true },
+        };
+    }
     let error: string | null = null;
-    const stored = await store.update((saved, approvingElsewhere) => {
+    let isOld = false;
+    const stored = await update(current, (saved, approvingElsewhere) => {
       // Another studio may have written since the state was read, or may have
       // begun an approval. No approval can begin during this function.
       const review = createReview(current.snapshot.facts, saved);
       const running = approving?.item ?? approvingElsewhere;
       error =
         running === null ? null : refuseDuringApproval(review, action, running);
-      if (error !== null) return saved;
+      isOld = error === null && needsPreview && !isSameRun();
+      if (error !== null || isOld) return saved;
       const { facts, reviewer } = current.snapshot;
       const named = nameActor(actor, reviewer);
       const now = Date.now();
-      const change = applyAction(review, action, named, now);
+      const change = applyAction(review, action, named, now, look?.lists);
       if (change.ok) {
         if (change.saved === saved) return saved;
         // The next read finds the drafts that moved since this one.
         const isCurrent =
           approvingElsewhere === null && isCurrentFor(saved, current);
-        const next = isCurrent
-          ? followPromotions(change.saved, facts)
-          : change.saved;
+        const kept = dropUnusedLists(change.saved);
+        noteCurrent(current.snapshot, kept);
+        const next = isCurrent ? followPromotions(kept, facts) : kept;
         const cause = { by: authorOf(named), isAction: true, isCurrent };
         return recordEvents(facts, saved, next, cause, now);
       }
       error = change.error;
       return saved;
     });
-    const next = publish(current.snapshot, stored, current);
-    return answer(next, actor, error);
+    const next = await publish(current.snapshot, stored, current);
+    return isOld ? refuseOld(next) : answer(next, actor, error);
   }
 
   function refuseDuringApproval(
@@ -736,13 +975,25 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     return { ...plan, version: sha256(JSON.stringify(plan.files)) };
   }
 
-  async function approve({
-    item: id,
-    ...seen
-  }: Extract<BookAction, { type: "approve" }>): Promise<ActionResult> {
-    const begun = await enqueue(() => beginApproval(id, seen));
+  async function approve(
+    { item: id, ...seen }: Extract<BookAction, { type: "approve" }>,
+    asking: Promise<Asked>,
+    isSameRun: () => boolean,
+  ): Promise<ActionResult> {
+    const begun = await enqueueAfter(asking, (asked) =>
+      beginApproval(id, seen, asked, isSameRun),
+    );
     if ("result" in begun) return begun.result;
     const { item, current, planned, lock } = begun;
+    /** The files behind the preview, right before the first of them moves. */
+    let { look } = begun;
+    let stale: ChangedFile | null = null;
+    /** The file that changed since that look, and not by this approval. */
+    const findOther = async (changes: readonly FileChange[]) => {
+      if (!look) return null;
+      await previews?.files.look();
+      return look.again(changes);
+    };
     const { facts, config: approvedConfig } = current.snapshot;
     const record = recordApproval(current.review, id);
     const designs = listDesignFiles(current.review, id);
@@ -755,10 +1006,21 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         record,
         reviewed: facts.sources[id]?.files ?? {},
         planned,
+        beforeWrite: async () => {
+          if (!isSameRun()) return OLD_PREVIEW;
+          const asking = askPreviews({ ...seen, type: "approve", item: id });
+          const { isAnswered, at } = await asking;
+          if (!isSameRun()) return OLD_PREVIEW;
+          if (!isAnswered) return NO_REPORT;
+          look = await lookAt(current, id, at);
+          stale = look?.change ?? null;
+          return stale ? staleText(stale) : null;
+        },
         confirm: async (approval, changes) => {
           const paths = designs.flatMap(({ file }) =>
             Object.keys(followChanges(filesOfDesign(facts, file), changes)),
           );
+          const other = await findOther(changes);
           const bytes = hashBytes(appDir, paths);
           const problem = await findChange(
             { current, item, record, designs, changes, lock },
@@ -766,8 +1028,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           );
           // An agent may edit a design until the last moment.
           const edited = changedFiles(bytes, hashBytes(appDir, paths));
-          return edited.length > 0
-            ? `${edited.join(", ")} changed during the approval. Compare the designs again.`
+          if (edited.length > 0)
+            return `${edited.join(", ")} changed during the approval. Compare the designs again.`;
+          stale = other ?? (look ? await look.again(changes) : null);
+          return stale
+            ? `${stale.file} changed during the approval, so the marks can be about old code. Nothing was approved. Look at the new preview, then approve again.`
             : problem;
         },
         onStep: (step) => {
@@ -782,11 +1047,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     if (!outcome.ok) await waitForReturn(item);
     return enqueue(async (): Promise<ActionResult> => {
       approving = null;
+      approvalEndedAt = Date.now();
       frozen = null;
       try {
         if (outcome.ok)
           await store.update((saved) =>
-            followMove(saved, current.snapshot, id, outcome),
+            moveLists(
+              followMove(saved, current.snapshot, id, outcome),
+              outcome.changes,
+            ),
           );
         // Storybook can still have an error after the files moved. The reviewer
         // must hear how the approval ended, and not about Storybook.
@@ -814,6 +1083,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           : fail(next, outcome.error, outcome.details);
       } finally {
         await lock.release();
+        if (stale) previews?.requestRestart?.(id);
       }
     });
   }
@@ -840,8 +1110,11 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     },
     approval: ApprovalFile,
   ): Promise<string | null> {
-    const { facts } = await takeSnapshot();
-    const { saved } = await store.update((same) => same);
+    const snapshot = await takeSnapshot();
+    const { facts } = snapshot;
+    const stored = await store.update((same) => same);
+    const saved = moveLists(stored.saved, changes);
+    await compareLists(snapshot, saved);
     const id = approval.item;
     const found = facts.items.find((other) => other.id === id);
     if (!found?.isBuilt || found.file !== approval.storyFile)
@@ -935,6 +1208,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
   async function beginApproval(
     id: string,
     seen: { source: string; plan: string },
+    asked: Asked,
+    isSameRun: () => boolean,
   ): Promise<
     | { result: ActionResult }
     | {
@@ -942,6 +1217,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         current: Current;
         planned: ApprovalPlan["files"];
         lock: ApprovalLock;
+        look: Look | null;
       }
   > {
     const refused = (current: Current, error: string) => ({
@@ -958,7 +1234,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     try {
       const read = await refresh();
       const { snapshot } = read;
-      const current = publish(
+      const current = await publish(
         snapshot,
         await store.update((same) => same),
         read,
@@ -973,6 +1249,15 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
         return refused(current, `${item.name} already has an approval.`);
       if (found.source !== seen.source)
         return refused(current, changedText(item));
+      // A file that changed can also be why a mark no longer counts.
+      if (!isSameRun()) return { result: refuseOld(current) };
+      if (!asked.isAnswered) return refused(current, NO_REPORT);
+      const look = await lookAt(current, id, asked.at);
+      const stale = refuseStale(current, look);
+      if (stale) {
+        previews?.requestRestart?.(id);
+        return { result: stale };
+      }
       if (found.missing.length > 0)
         return refused(current, notReadyText(item, found.missing));
       // The folders can change without a change of the item.
@@ -985,11 +1270,12 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
             hasOtherPlan: true,
           },
         };
+      if (!isSameRun()) return { result: refuseOld(current) };
       approving = { item: id, step: "Starting" };
       frozen = snapshot;
       tester.update([]);
       hasBegun = true;
-      return { item, current, planned: plan.files, lock };
+      return { item, current, planned: plan.files, lock, look };
     } finally {
       if (!hasBegun) await lock.release();
     }
@@ -1016,6 +1302,8 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       if (!approval) return fail(current, noApprovalText(item));
       if (approval.approvedAt !== approvedAt)
         return fail(current, changedText(item));
+      // The marks come back from the approval file, and are about the app of now.
+      const look = await lookAt(current, id, 0);
       const undo: ((now: SavedReview) => SavedReview)[] = [];
       const problem = await files.removeApproval(
         { appDir, config: snapshot.config },
@@ -1026,9 +1314,17 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
           if (!lock.isHeld()) throw new Error(LOST_LOCK);
           await store.update((saved) => {
             // Only the tag of the story changes, so the marks still count.
-            const moved = moveSources(
-              keepApproval(createReview(snapshot.facts, saved), id, Date.now()),
-              sourcesAfter(snapshot.facts, changes),
+            const kept = keepApproval(
+              createReview(snapshot.facts, saved),
+              id,
+              Date.now(),
+              look?.lists,
+            );
+            const moved = dropUnusedLists(
+              moveLists(
+                moveSources(kept, sourcesAfter(snapshot.facts, changes)),
+                changes,
+              ),
             );
             undo.push((now) => (isDeepStrictEqual(now, moved) ? saved : now));
             return moved;
@@ -1126,11 +1422,37 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
     }
   }
 
-  const act = (action: BookAction, actor: Actor) =>
-    track(() => run(action, actor));
+  const act: ReviewBook["act"] = (action, actor, isSameRun = () => true) =>
+    track(() => run(action, actor, isSameRun));
   return {
     readState: async (actor = { role: "reviewer" }) =>
       viewOf(await track(readCurrent), actor),
+    inspectPreviews: (ids, inspect) =>
+      track(() =>
+        enqueue(async () => {
+          if (!previews || approving || !(await previews.refresh())) return;
+          const { snapshot, isVerified, state } = await refresh();
+          if (!isVerified || state.approving || !snapshot.followed) return;
+          const { lists } = snapshot.followed;
+          const items = new Map(
+            snapshot.facts.items.map((item) => [item.id, item]),
+          );
+          inspect(
+            ids.map(({ item: id, isAsked }) => {
+              const item = items.get(id);
+              const change = lists.changed(id, isAsked);
+              return {
+                item: id,
+                change: change && {
+                  ...change,
+                  at: Math.max(change.at, approvalEndedAt),
+                },
+                hasReport: item !== undefined && previews.files.hasReport(item),
+              };
+            }),
+          );
+        }),
+      ),
     act,
     waitForEvents,
     readLastEvent: async () => (await store.read()).saved.lastEvent,
@@ -1211,6 +1533,15 @@ const nameActor = (actor: Actor, reviewer: string | null): Actor =>
 
 const LOST_LOCK =
   "Someone deleted .design-kit/approval-lock, so another studio may change the same files. Nothing was approved or withdrawn. Try again.";
+
+const staleText = ({ file }: ChangedFile): string =>
+  `${file} changed after Storybook started, so the preview can show old code. Nothing was saved. Storybook starts again when the edits pause. Look at the new preview, then try again.`;
+
+const loadingText = (file: string): string =>
+  `A preview still loads ${file}, so nobody knows yet which files it uses. Nothing was saved. Try again when the preview has loaded.`;
+
+const readNothingShown = () =>
+  Promise.resolve({ items: {}, shared: {}, takes: new Map() });
 
 const noApprovalText = ({ name }: ReviewItem): string =>
   `${name} has no approval to withdraw.`;

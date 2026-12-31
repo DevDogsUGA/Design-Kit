@@ -11,9 +11,14 @@ import {
 import type { ColorScheme } from "../../theme/types";
 import type { ReviewState, Variation, VariationKey } from "../contract";
 import type { ReviewItem } from "../items";
-import type { DeviceSize, ReviewProject } from "../project";
+import type { DeviceSize, ReviewProject, StorybookState } from "../project";
 import type { Act, Failure } from "./data";
-import { createReportQueue, type Report } from "./reports";
+import {
+  type AskedCheck,
+  createReportQueue,
+  type Report,
+  type ReportQueue,
+} from "./reports";
 import { findAfterMove } from "./status";
 import { StoryFrame, type StoryResult } from "./story-frame";
 
@@ -25,8 +30,6 @@ const NO_ARGS = {};
 
 export interface Reports {
   report: (found: Report & { result: StoryResult }) => void;
-  /** Files of the item changed, so what came just before says nothing. */
-  takeBack: (item: Pick<ReviewItem, "id">) => void;
   /** Sends what waits. Returns why a result is not saved. */
   flush: () => Promise<Failure | null>;
   failure: Failure | null;
@@ -39,11 +42,12 @@ export function useChecks(
   project: ReviewProject,
   act: Act,
   state: ReviewState | null,
+  storybook: StorybookState,
 ): { reports: Reports; checks: CheckRun; frames: ReactNode } {
   const [failure, setFailure] = useState<Failure | null>(null);
   const [isAxeMissing, setAxeMissing] = useState(false);
   /** Checks to run again when no other check and no approval runs. */
-  const [asked, setAsked] = useState<readonly Asked[]>([]);
+  const [asked, setAsked] = useState<readonly AskedCheck[]>([]);
   const [queue] = useState(() =>
     createReportQueue(act, {
       onFailure: setFailure,
@@ -53,26 +57,30 @@ export function useChecks(
   useLayoutEffect(() => {
     if (state) queue.update(state);
   }, [queue, state]);
+  const { run, isStarting } = storybook;
+  useLayoutEffect(() => {
+    if (!isStarting) queue.updateRun(run);
+  }, [queue, run, isStarting]);
   useEffect(() => queue.stop, [queue]);
   const [actions] = useState(() => ({
     report(found: Report & { result: StoryResult }) {
       if (found.result.isAxeMissing) setAxeMissing(true);
       queue.add(found);
     },
-    takeBack: ({ id }: Pick<ReviewItem, "id">) => queue.takeBack(id),
     flush: () => queue.flush(),
   }));
-  const { frames, ...checks } = useCheckRun(project, state, actions, {
-    list: asked,
-    set: setAsked,
-  });
+  const { frames, ...checks } = useCheckRun(
+    project,
+    state,
+    storybook,
+    { ...actions, begin: queue.begin, skip: queue.skip },
+    { list: asked, set: setAsked },
+  );
   return {
     reports: { ...actions, failure, isAxeMissing },
     ...{ checks, frames },
   };
 }
-
-type Asked = Pick<Report, "item" | "variation" | "isAsked">;
 
 export interface CheckRun {
   /** Null while nothing runs. */
@@ -103,20 +111,34 @@ interface Running {
 function useCheckRun(
   { storybook, colorSchemes, devices, items }: ReviewProject,
   state: ReviewState | null,
-  { report, takeBack }: Pick<Reports, "report" | "takeBack">,
+  { run: storybookRun, isStarting }: StorybookState,
+  {
+    report,
+    flush,
+    begin,
+    skip,
+  }: Pick<Reports, "report" | "flush"> & Pick<ReportQueue, "begin" | "skip">,
   asked: {
-    list: readonly Asked[];
-    set: Dispatch<SetStateAction<readonly Asked[]>>;
+    list: readonly AskedCheck[];
+    set: Dispatch<SetStateAction<readonly AskedCheck[]>>;
   },
 ): CheckRun & { frames: ReactNode } {
   const [running, setRunning] = useState<Running | null>(null);
+  const latest = useRef(running);
+  useLayoutEffect(() => {
+    latest.current = running;
+  });
   const [missed, setMissed] = useState<CheckRun["missed"]>(null);
   useEffect(() => {
     if (running?.left.length !== 0) return;
-    if (running.missed > 0)
-      setMissed({ item: running.item.id, count: running.missed });
-    setRunning(null);
-  }, [running]);
+    // Until the results are saved, the panel would say "not checked".
+    void flush().then(() => {
+      if (latest.current !== running) return;
+      if (running.missed > 0)
+        setMissed({ item: running.item.id, count: running.missed });
+      setRunning(null);
+    });
+  }, [running, flush]);
   const review = running ? state?.items[running.item.id] : undefined;
   useEffect(() => {
     if (!running || !state) return;
@@ -130,15 +152,25 @@ function useCheckRun(
       });
   }, [running, review, state]);
   useEffect(() => {
+    // All that is left has to run again, so the run starts from its beginning.
+    const isAskedAgain = ({ key }: Variation) =>
+      asked.list.some(
+        ({ item, variation }) =>
+          item.id === running?.item.id && variation === key,
+      );
+    if (running && running.left.length > 0 && running.left.every(isAskedAgain))
+      setRunning(null);
+  }, [running, asked.list]);
+  useEffect(() => {
     const [first] = asked.list;
     if (running || !first || !state || state.approving) return;
-    const isSame = ({ item }: Asked) => item.id === first.item.id;
+    const isSame = ({ item }: AskedCheck) => item.id === first.item.id;
     asked.set((before) => before.filter((other) => !isSame(other)));
     const item = findAfterMove(first.item, items);
     const now = item && state.items[item.id];
     if (!now) return;
     const again = asked.list.filter(isSame);
-    const keysOf = (list: readonly Asked[]) =>
+    const keysOf = (list: readonly AskedCheck[]) =>
       list.map(({ variation }) => variation);
     const keys = keysOf(again);
     run(
@@ -175,24 +207,25 @@ function useCheckRun(
     if (!lanes.has(lane)) lanes.set(lane, variation);
   }
   return {
-    start: (item, variations) =>
-      run(
-        item,
-        variations,
-        variations.map(({ key }) => key),
-      ),
+    start(item, variations) {
+      if (running) return;
+      const keys = variations.map(({ key }) => key);
+      begin(item, keys);
+      run(item, variations, keys);
+    },
     missed,
     progress: running && {
       item: running.item.id,
       done: running.total - running.left.length,
       total: running.total,
     },
-    // The files move during an approval. The run then loads its stories again.
-    frames: item && !state?.approving && (
+    // The files move during an approval, and Storybook can start again. The run
+    // then loads its stories again.
+    frames: item && !state?.approving && !isStarting && (
       <CheckFrames>
         {[...lanes].slice(0, LANES).map(([lane, variation]) => (
           <CheckLane
-            key={`${item.id} ${lane}`}
+            key={`${storybookRun} ${item.id} ${lane}`}
             storybook={storybook}
             theme={variation.theme}
             hasThemes={colorSchemes.length > 1}
@@ -202,13 +235,15 @@ function useCheckRun(
             variation={variation}
             onResult={(result) => {
               report({
-                ...{ item, variation: variation.key, result },
+                ...{ item, variation: variation.key, result, run: result.run },
                 isAsked: running?.asked.includes(variation.key),
               });
               settle(variation.key, false);
             }}
-            onMiss={() => settle(variation.key, true)}
-            onStale={() => takeBack(item)}
+            onMiss={() => {
+              skip(item, variation.key);
+              settle(variation.key, true);
+            }}
           />
         ))}
       </CheckFrames>
@@ -269,7 +304,6 @@ function CheckLane({
   variation: Variation;
   onResult: (result: StoryResult) => void;
   onMiss: () => void;
-  onStale: () => void;
 }) {
   /** A page that hangs is replaced, so the next story can still load. */
   const [page, setPage] = useState(0);

@@ -2,8 +2,8 @@ import { createContext, useContext, useRef, useState } from "react";
 import { BUILT } from "../address";
 import type { ReviewState, ReviewStep, StudioAction } from "../contract";
 import type { ReviewItem } from "../items";
-import type { ReviewProject } from "../project";
-import type { Act, Failure, Outcome } from "./data";
+import type { ReviewProject, StorybookState } from "../project";
+import type { Act, Failure } from "./data";
 import type { Site } from "./site-data";
 
 export const BUILT_NAME = "Built version";
@@ -20,6 +20,7 @@ export interface StudioLinks {
 
 export interface Studio {
   project: ReviewProject;
+  storybook: StorybookState;
   /** Null until the server's first answer. */
   state: ReviewState | null;
   act: Act;
@@ -38,7 +39,8 @@ export function useStudio(): Studio {
 
 /** Runs actions, and keeps the error for the place where the user acted. */
 export function useAction(): {
-  run: (action: StudioAction) => Promise<Outcome>;
+  /** The second value is the run of the preview that the action is about. */
+  run: Act;
   isRunning: boolean;
   failure: Failure | null;
 } {
@@ -46,11 +48,11 @@ export function useAction(): {
   const [isRunning, setRunning] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const open = useRef(0);
-  async function run(action: StudioAction) {
+  async function run(action: StudioAction, previewRun?: number) {
     open.current += 1;
     setRunning(true);
     setFailure(null);
-    const outcome = await act(action);
+    const outcome = await act(action, previewRun);
     open.current -= 1;
     setRunning(open.current > 0);
     if (!outcome.ok) setFailure(outcome);

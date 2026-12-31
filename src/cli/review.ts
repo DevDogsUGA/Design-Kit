@@ -1,10 +1,17 @@
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import spawn from "cross-spawn";
-import type { CommandResult, SharedCliOptions } from "../core/cli-types";
+import type {
+  CommandResult,
+  Diagnostic,
+  SharedCliOptions,
+} from "../core/cli-types";
 import { isInteractive } from "../core/notifier";
 import { packageRoot } from "../core/package-root";
 import { readAppName } from "../core/paths";
 import { STATE_FOLDER } from "../core/recovery";
+import { EDITS_PATH, PAGE_ATTRIBUTE } from "../review/frame-messages";
+import type { ChangedFile } from "../review/item-files";
 import {
   MCP_PATH,
   type ReviewServer,
@@ -13,6 +20,7 @@ import {
 import {
   findStorybook,
   type RunningStorybook,
+  START_WAITS_MS,
   startStorybook,
   StorybookError,
 } from "../review/storybook";
@@ -23,10 +31,14 @@ import {
   startWebhook,
   type Webhook,
 } from "../review/webhook";
+import { REVIEW_ADDON } from "../storybook/review-settings";
 import { createResult, errorDiagnostic, loadProject, refuse } from "./add";
 import { canLock, withFilesLock } from "./recover";
 
 const DEFAULT_PORT = 4400;
+const ADDON_TIMEOUT_MS = 60_000;
+/** A walk of the installed packages that takes longer gets a line. */
+const SLOW_MS = 2000;
 const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export interface ReviewOptions extends SharedCliOptions {
@@ -83,12 +95,15 @@ export async function runReview(
     );
 
   const { config } = project;
+  let requestRestart: (change: ChangedFile) => void;
   const serve = (port: number) =>
     startReviewServer({
       port,
       assets: join(packageRoot(), "dist/review"),
       appDir: options.cwd,
       config,
+      followPreviews: true,
+      onRestart: (change) => requestRestart(change),
       project: {
         name: readAppName(options.cwd),
       },
@@ -133,42 +148,105 @@ export async function runReview(
       });
     else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
-    storybook = await startStorybook({
-      appDir: options.cwd,
-      program,
-      studioOrigin: server.origin,
-      signal: stopping.signal,
-    });
-    server.setStorybook(storybook.origin);
+    const start = async (port?: number): Promise<Start> => {
+      const looking = server.beforeStart();
+      // Only the first walk can find the names outside the memory of the system.
+      await (port === undefined
+        ? sayWhenSlow(looking, (line) => console.error(line))
+        : looking);
+      let next: RunningStorybook;
+      try {
+        next = await startStorybook({
+          ...{ appDir: options.cwd, program, studioOrigin: server.origin },
+          signal: stopping.signal,
+          ...(port !== undefined && { port }),
+        });
+      } catch (error) {
+        if (stopping.signal.aborted || !(error instanceof StorybookError))
+          throw error;
+        const id = port === undefined ? "failed" : "stopped";
+        return {
+          kind: "failed",
+          problem: errorDiagnostic(`review.storybook-${id}`, error.message),
+        };
+      }
+      const problem = await findAddonProblem(next, stopping.signal);
+      if (problem === null) {
+        server.setStorybook(next.origin);
+        return { kind: "ready", storybook: next };
+      }
+      await next.stop();
+      return { kind: "failed", problem };
+    };
+    /** An edit can break Storybook for a moment, so this tries more than once. */
+    const startAgain = async (port: number): Promise<Start> => {
+      for (const wait of START_WAITS_MS) {
+        const next = await start(port);
+        if (next.kind === "ready" || stopping.signal.aborted) return next;
+        console.error(
+          `${next.problem.message}\nThe next try is in ${wait / 1000} seconds.`,
+        );
+        await sleep(wait, undefined, { signal: stopping.signal });
+      }
+      const next = await start(port);
+      if (next.kind === "ready") return next;
+      const message = `Storybook did not become ready ${START_WAITS_MS.length + 1} times in a row. ${next.problem.message}`;
+      return { kind: "failed", problem: { ...next.problem, message } };
+    };
+    const first = await start();
+    if (stopping.signal.aborted && first.kind === "failed") return result;
+    if (first.kind === "failed") return refuse(result, 3, first.problem);
+    storybook = first.storybook;
     console.error(`\nReview studio: ${server.url}\nPress Ctrl+C to stop it.\n`);
     if (options.open && isInteractive(options)) openBrowser(server.url);
 
-    const output = await Promise.race([
-      storybook.exited,
-      new Promise<null>((resolve) => {
-        if (stopping.signal.aborted) resolve(null);
-        stopping.signal.addEventListener("abort", () => resolve(null));
-      }),
-    ]);
-    // Ctrl+C can reach Storybook first.
-    if (output !== null && !stopping.signal.aborted)
-      return refuse(
-        result,
-        3,
-        errorDiagnostic(
-          "review.storybook-stopped",
-          `Storybook stopped.\n${output}`,
-        ),
+    type End =
+      | { kind: "exited"; output: string }
+      | { kind: "stale"; change: ChangedFile }
+      | { kind: "stopped" };
+    const stopped = new Promise<End>((resolve) => {
+      const tell = () => resolve({ kind: "stopped" });
+      if (stopping.signal.aborted) tell();
+      stopping.signal.addEventListener("abort", tell);
+    });
+    for (;;) {
+      const old: RunningStorybook = storybook;
+      const end = await Promise.race<End>([
+        new Promise<End>((resolve) => {
+          requestRestart = (change) => resolve({ kind: "stale", change });
+        }),
+        old.exited.then((output) => ({ kind: "exited", output })),
+        stopped,
+      ]);
+      // Ctrl+C can reach Storybook first.
+      if (end.kind === "stopped" || stopping.signal.aborted) return result;
+      if (end.kind === "exited") {
+        storybook = null;
+        return refuse(
+          result,
+          3,
+          errorDiagnostic(
+            "review.storybook-stopped",
+            `Storybook stopped.\n${end.output}`,
+          ),
+        );
+      }
+      console.error(
+        `Storybook starts again, because ${end.change.file} changed.`,
       );
-    return result;
+      await old.stop();
+      storybook = null;
+      const next = await startAgain(Number(new URL(old.origin).port));
+      if (next.kind === "failed")
+        return stopping.signal.aborted
+          ? result
+          : refuse(result, 3, next.problem);
+      storybook = next.storybook;
+      console.error("Storybook runs again.");
+    }
   } catch (error) {
     if (stopping.signal.aborted) return result;
-    if (!(error instanceof StorybookError)) throw error;
-    return refuse(
-      result,
-      3,
-      errorDiagnostic("review.storybook-failed", error.message),
-    );
+    throw error;
   } finally {
     await Promise.all([
       storybook?.stop(),
@@ -177,6 +255,85 @@ export async function runReview(
       webhook?.close(),
     ]);
     for (const name of STOP_SIGNALS) process.off(name, stop);
+  }
+}
+
+/** With a cold cache, the walk of a large repository can take a minute. */
+export async function sayWhenSlow<T>(
+  walk: Promise<T>,
+  say: (line: string) => void,
+): Promise<T> {
+  const timer = setTimeout(
+    () =>
+      say(
+        "Reading the names and times of all files in node_modules, to notice a change later. The next start is faster.",
+      ),
+    SLOW_MS,
+  );
+  try {
+    return await walk;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Start =
+  | { kind: "ready"; storybook: RunningStorybook }
+  | { kind: "failed"; problem: Diagnostic };
+
+/** Without the addon, no preview would answer the studio. */
+async function findAddonProblem(
+  storybook: RunningStorybook,
+  signal: AbortSignal,
+): Promise<Diagnostic | null> {
+  const exited = new AbortController();
+  const exitMessage = storybook.exited.then((output) => {
+    exited.abort();
+    return output;
+  });
+  const failed = (message: string) =>
+    errorDiagnostic("review.storybook-stopped", message);
+  const missing = async (): Promise<Diagnostic> =>
+    exited.signal.aborted
+      ? failed(`Storybook stopped.\n${await exitMessage}`)
+      : {
+          ...errorDiagnostic(
+            "review.addon-missing",
+            "The previews of the studio do not work, because the Storybook of this app does not load the addon of Design-Kit.",
+          ),
+          fix: `Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
+        };
+  const probeSignal = AbortSignal.any([
+    signal,
+    exited.signal,
+    AbortSignal.timeout(ADDON_TIMEOUT_MS),
+  ]);
+  try {
+    const response = await fetch(`${storybook.origin}${EDITS_PATH}?since=0`, {
+      signal: probeSignal,
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (typeof body !== "object" || body === null) return await missing();
+    if (response.ok && "edits" in body) {
+      const preview = await fetch(`${storybook.origin}/iframe.html`, {
+        signal: probeSignal,
+      });
+      return preview.ok &&
+        (await preview.text()).includes(` ${PAGE_ATTRIBUTE}="`)
+        ? null
+        : failed(
+            "The Storybook preview has no Design-Kit script. If .storybook/main.ts defines previewHead, include the head argument in what it returns.",
+          );
+    }
+    if (
+      response.status === 500 &&
+      "error" in body &&
+      typeof body.error === "string"
+    )
+      return failed(body.error);
+    return await missing();
+  } catch {
+    return missing();
   }
 }
 

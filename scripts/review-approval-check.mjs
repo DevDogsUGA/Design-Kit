@@ -28,6 +28,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { setInterval } from "node:timers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { watchPreviewErrors } from "./preview-errors.mjs";
 import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
@@ -284,6 +285,7 @@ let browser;
 let page;
 let agent;
 const errors = [];
+let previewErrors = () => [];
 /** Why the studio refused an action. Many steps want that. */
 const refusals = [];
 try {
@@ -355,7 +357,7 @@ try {
     () => devtools.send("HeapProfiler.collectGarbage").catch(() => {}),
     10_000,
   ).unref();
-  page.on("pageerror", (error) => errors.push(error.message));
+  previewErrors = await watchPreviewErrors(page, origin);
   page.on("console", (message) => {
     const { url } = message.location();
     // The next listener says more about a request that failed.
@@ -484,6 +486,42 @@ try {
       count,
       { timeout: 45_000 },
     );
+  };
+  const readRun = async () =>
+    (await context.request.get(`${origin}/_design-kit/storybook`)).json();
+  /** Waits until the studio shows a later Storybook than this one. */
+  const laterThan = async (run) => {
+    const end = Date.now() + 60_000;
+    for (let now; !now || now.isStarting || now.run <= run;) {
+      if (Date.now() > end) throw new Error("Storybook did not start again.");
+      await page.waitForTimeout(300);
+      now = await readRun();
+    }
+    await page.waitForTimeout(1000);
+  };
+  /**
+   * Waits for the restart after a change to a file behind the item on the screen,
+   * and for the page to hear of it.
+   */
+  const restartAfter = async (change) => {
+    const readStorybook = async (response) => {
+      const isAnswer =
+        new URL(response.url()).pathname === "/_design-kit/storybook";
+      return isAnswer ? response.json().catch(() => null) : null;
+    };
+    // A Storybook that starts now can already have the change.
+    while ((await readRun()).isStarting) await page.waitForTimeout(300);
+    const { run } = await readRun();
+    const heard = page.waitForResponse(
+      async (response) => {
+        const now = await readStorybook(response);
+        return now !== null && !now.isStarting && now.run > run;
+      },
+      { timeout: 60_000 },
+    );
+    await change();
+    await heard;
+    await page.waitForTimeout(300);
   };
   const panel = page.getByRole("complementary", { name: "Review panel" });
   const list = page.getByRole("complementary", { name: "Items" });
@@ -716,6 +754,7 @@ try {
     .getByText(/^(Moving the files|Running|Waiting for Storybook)/)
     .waitFor();
   check("The page shows each step while an approval runs", true);
+  const { run: runOfChip } = await readRun();
   await page.getByRole("link", { name: "Library", exact: true }).click();
   await at(`/library/${chip.id}`);
   await page
@@ -759,19 +798,36 @@ try {
     );
     return (await answer.json()).version;
   };
-  const send = async (action) => {
+  const sendOnce = async (action) => {
     // An action about a decision names no item.
     const item = action.decision ? undefined : (action.item ?? tag.id);
     const source = item && (await readState()).items[item].source;
     const plan =
       action.type in plans ? await versionOfPlan(action.type, item) : undefined;
+    const storybook = await context.request.get(
+      `${origin}/_design-kit/storybook`,
+    );
+    const { run } = await storybook.json();
     const answer = await context.request.post(`${origin}/_design-kit/review`, {
-      headers: { origin },
+      // The server refuses a mark that does not say which previews it is about.
+      headers: { origin, "x-design-kit-run": String(run) },
       data: { item, source, plan, ...action },
       timeout: APPROVAL_MS,
     });
-    const { ok, error } = await answer.json();
-    if (!ok) throw new Error(error);
+    return answer.json();
+  };
+  const tooEarly = [];
+  /** As a person does, it tries again after Storybook has started again. */
+  const send = async (action) => {
+    const end = Date.now() + 60_000;
+    for (;;) {
+      const answer = await sendOnce(action);
+      if (answer.ok) return;
+      const isEarly = answer.isStale || answer.isFromOldPreview;
+      if (!isEarly || Date.now() > end) throw new Error(answer.error);
+      tooEarly.push(`${action.type} ${action.item ?? tag.id}`);
+      await sleep(500);
+    }
   };
   const versionOf = async (decision) =>
     (await readState()).decisions.find(({ id }) => id === decision).version;
@@ -793,6 +849,8 @@ try {
         issues: [],
       })),
     });
+  // The chip moved, and the Library still shows it.
+  await laterThan(runOfChip);
   await page.goto(`${origin}/review/${tag.id}/approve`);
   await settled(1);
   await markAll(tag.id);
@@ -806,15 +864,23 @@ try {
     .waitFor();
   const isWaiting = await button("Approve").isDisabled();
   await openNextOf(tag.name);
+  const pathThen = await path();
   await other;
   const tagNow = (await readState()).project.items.find(({ file }) =>
     file.endsWith("approval-tag.stories.tsx"),
   ).id;
-  await stateWith(() =>
-    posted.some(
-      ({ type, item, results }) =>
-        type === "report-checks" && item === tagNow && results.length > 0,
-    ),
+  // Its files moved, and only an item on the screen starts Storybook again.
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox").fill(tag.name);
+  await page.getByRole("option", { name: tag.name }).first().waitFor();
+  await page.keyboard.press("Enter");
+  await stateWith(
+    () =>
+      posted.some(
+        ({ type, item, results }) =>
+          type === "report-checks" && item === tagNow && results.length > 0,
+      ),
+    45_000,
   );
   check(
     "A check that an approval interrupts runs again under the new id",
@@ -822,8 +888,8 @@ try {
   );
   check(
     "The page follows an approval that another studio runs",
-    isWaiting && !(await path()).includes("approval-tag"),
-    await path(),
+    isWaiting && !pathThen.includes("approval-tag"),
+    pathThen,
   );
 
   // The third draft goes through every step. From here to its approval, the
@@ -1024,6 +1090,7 @@ try {
   await at("/review/approval-panel/approve");
   await button("Approve").click();
   await dialog.getByText("design-approvals/approval-panel.json").waitFor();
+  const { run: runOfApproval } = await readRun();
   await dialog.getByRole("button", { name: "Approve", exact: true }).click();
   await openNextOf("Panel");
   const approved = (await readState()).items["approval-panel"];
@@ -1045,6 +1112,8 @@ try {
   await at("/review/approval-sidebar/variations?story=plain");
   await step("Checks").click();
   await at("/review/approval-sidebar/checks");
+  // The approval moved Panel, and Sidebar imports it.
+  await laterThan(runOfApproval);
   await settled(1);
   await button("Run checks").click();
   const search = page.getByRole("searchbox", { name: "Find an item" });
@@ -1065,10 +1134,21 @@ try {
   }
   const all = perStory * 7;
   await page.waitForTimeout(500);
-  const left = (await readState()).items["approval-sidebar"].variations
-    .filter(({ issues }) => issues === null)
-    .map(({ key }) => key);
-  check("A run leaves no variation unchecked", left.length === 0, left.join());
+  const leftOf = ({ items }) =>
+    items["approval-sidebar"].variations
+      .filter(({ issues }) => issues === null)
+      .map(({ key }) => key);
+  const left = leftOf(await readState());
+  const endedAt = Date.now() - 500;
+  if (left.length > 0)
+    await stateWith((state) => leftOf(state).length === 0).catch(() => {});
+  check(
+    "A run leaves no variation unchecked",
+    left.length === 0,
+    left.length > 0
+      ? `${left.join()} for ${Date.now() - endedAt} ms after the run`
+      : "",
+  );
   // The story tests run for each size and theme, one after the other.
   await panel
     .getByText(`${perStory * 3} failed`)
@@ -1491,9 +1571,10 @@ try {
   );
 
   // An edited story can show something else, so it opens an approved item.
+  const { run: runOfStory } = await readRun();
   writeFileSync(
     join(app, sidebarStories),
-    `${files[sidebarStories]}// One more line\n`,
+    files[sidebarStories].replace("Hard to read", "Still hard to read"),
   );
   await page.goto(`${origin}/review/approval-sidebar/approve`);
   await panel.getByText(`${sidebarStories} changed`).first().waitFor();
@@ -1509,6 +1590,7 @@ try {
   await panel.getByRole("link", { name: "Show details" }).click();
   await at("/review/approval-sidebar/approve");
   check("The other steps say what opened an approved item again", true);
+  await laterThan(runOfStory);
 
   // New source drops results. A preview on screen checks it again, but not with
   // edited props.
@@ -1517,17 +1599,22 @@ try {
   const chipFile = `${ui}/approval-chip.tsx`;
   const chipText = readFileSync(join(app, chipFile), "utf8");
   const edit = (text) =>
-    writeFileSync(join(app, chipFile), `${chipText}// ${text}\n`);
+    writeFileSync(
+      join(app, chipFile),
+      chipText.replace("{label}", `{label} ${text}`),
+    );
   const checked = async () =>
     (await readState()).items[moved].variations.filter(({ issues }) => issues)
       .length;
-  edit("One");
+  await restartAfter(() => edit("One"));
   await details.getByText("Changed since approval").waitFor();
-  await page.waitForTimeout(4000);
+  await settled(1);
+  await page.waitForTimeout(3000);
   const again = await checked();
   await details.getByLabel("label").fill("Edited");
-  edit("Two");
-  await page.waitForTimeout(5000);
+  await restartAfter(() => edit("Two"));
+  await settled(1);
+  await page.waitForTimeout(3000);
   const edited = await checked();
   check(
     "New source is checked again, and edited props are not",
@@ -1571,6 +1658,7 @@ try {
     ({ id }) => id === moved,
   );
   const wasAgreed = readFileSync(join(app, chipStory), "utf8");
+  const { run: runOfWithdrawal } = await readRun();
   await dialog.getByRole("button", { name: "Withdraw approval" }).click();
   await dialog.waitFor({ state: "hidden" });
   await button("Withdraw approval").waitFor({ state: "detached" });
@@ -1592,10 +1680,13 @@ try {
     willChange.join(" ").replace(/\s+/g, " "),
   );
 
+  // The withdrawal changed the story file.
+  await laterThan(runOfWithdrawal);
   await page.goto(`${origin}/review/${tagNow}/approve`);
   await button("Withdraw approval").click();
   await dialog.getByRole("listitem").first().waitFor();
   const hearApproval = await deafen();
+  const { run: runOfTag } = await readRun();
   await send({
     type: "withdraw",
     item: tagNow,
@@ -1606,6 +1697,7 @@ try {
   await dialog.waitFor({ state: "hidden" });
   await hearApproval();
   check("An old withdrawal is refused, and the panel says why", true);
+  await laterThan(runOfTag);
 
   // The reviewer clicks before the page knows that the code changed.
   // A preview hears of the edit within milliseconds and turns the checkbox off,
@@ -1635,18 +1727,29 @@ try {
     .getByText("Checks passed");
   const allPassed = () => passed.nth(perStory - 1).waitFor({ timeout: 30_000 });
   await allPassed();
-  // The page takes back a younger result at an edit, and learns the new state.
-  await page.waitForTimeout(5000);
+  // The withdrawal changed files, so Storybook may still have to start again.
+  // The server takes this result only after that.
+  const [firstKey] = await keysOf(moved);
+  await send({
+    type: "report-checks",
+    item: moved,
+    results: [{ variation: firstKey, issues: [] }],
+  });
+  await page.waitForTimeout(3000);
+  await settled(perStory);
   const hear = await deafen();
   const pages = [];
   const count = (frame) => pages.push(frame);
   page.on("frameattached", count);
   await page.evaluate(() => void window.keepMessages());
-  edit("Three");
-  await one.click();
-  await strip.getByText("changed after you opened it").waitFor();
-  await page.evaluate(() => window.sendMessages());
-  const refused = (await readState()).items[moved];
+  let refused;
+  await restartAfter(async () => {
+    edit("Three");
+    await one.click();
+    await strip.getByText("changed after Storybook started").waitFor();
+    await page.evaluate(() => window.sendMessages());
+    refused = (await readState()).items[moved];
+  });
   await settled(perStory);
   page.off("frameattached", count);
   await hear();
@@ -1654,8 +1757,10 @@ try {
   check(
     "A click on an old version is refused, and its previews load again",
     refused.variations.every(({ isApproved }) => !isApproved) &&
-      // Once for the new code, and once more when Vite announces the edit late.
-      [perStory, perStory * 2].includes(pages.length) &&
+      // Each for the new code and after the restart, and some once more when Vite
+      // announces the edit late.
+      pages.length >= perStory &&
+      pages.length <= perStory * 3 &&
       posted.at(-1).type === "report-checks" &&
       (await page.getByRole("alert").count()) === 1,
     `${pages.length} pages`,
@@ -1666,17 +1771,46 @@ try {
   check("The next click approves the new version", true);
 
   // Vite's hot updates come late, and the reviewer presses A all the time.
-  const currentTexts = () =>
-    Promise.all(
+  /**
+   * The texts on the canvas. A page on its way out has a name instead: the picture
+   * that stays until the new page has rendered, or a page that the browser removes
+   * during the read. Pages that nobody sees run the refused checks again.
+   */
+  const leaving = ["(an old page)", "(a removed page)"];
+  const currentTexts = async () => {
+    const texts = await Promise.all(
       page
         .frames()
         .filter((frame) => frame.url().includes("/iframe.html"))
         .map(async (frame) => {
-          const element = await frame.frameElement();
-          const isOld = await element.evaluate((node) => node.inert);
-          return isOld ? null : frame.locator("#storybook-root").innerText();
+          const read = async () => {
+            const element = await frame.frameElement();
+            const place = await element.evaluate((node) =>
+              node.closest(".checkFrames") ? "hidden" : node.inert && "old",
+            );
+            if (place === "hidden") return undefined;
+            return place
+              ? leaving[0]
+              : frame.locator("#storybook-root").innerText();
+          };
+          return read().catch((error) => {
+            if (frame.isDetached()) return leaving[1];
+            throw error;
+          });
         }),
     );
+    return texts.filter((text) => text !== undefined);
+  };
+  /** Reads again only while a page takes the place of another one. */
+  const settledTexts = async () => {
+    for (let tries = 1; ; tries += 1) {
+      await settled(perStory);
+      const texts = await currentTexts();
+      const isDone = !texts.some((text) => leaving.includes(text));
+      if (isDone || tries === 10) return texts;
+      await page.waitForTimeout(300);
+    }
+  };
   let isHeld = false;
   const heldUpdates = [];
   await page.routeWebSocket(/.*/, (socket) => {
@@ -1697,8 +1831,8 @@ try {
   });
   await canApprove();
   isHeld = true;
+  const { run: runOfEdit } = await readRun();
   const { source: oldSource } = (await readState()).items[moved];
-  const postsThen = posted.length;
   writeFileSync(
     join(app, chipFile),
     chipText.replace("{label}", "{label} in blue"),
@@ -1745,8 +1879,15 @@ try {
         const waiting = await page
           .locator(".preview iframe.old, .frame .preview[data-loading]")
           .count();
-        const texts = waiting > 0 ? [] : await currentTexts();
-        shownAt.push({ source, waiting, texts, isSame: await areSame() });
+        const found = waiting > 0 ? [] : await currentTexts();
+        // The browser can still take away pages that the studio has replaced.
+        // They are not on the canvas, which has all its previews without them.
+        const gone = found.filter((text) => leaving.includes(text));
+        const onCanvas = found.filter((text) => !leaving.includes(text));
+        const texts = onCanvas.length === perStory ? onCanvas : found;
+        const run = Number(request.headers()["x-design-kit-run"]);
+        const isSame = await areSame();
+        shownAt.push({ source, run, waiting, texts, gone, isSame });
       }
     }
     await route.continue();
@@ -1758,8 +1899,7 @@ try {
   }
   // The group is approved, so the next one opens. Its pages have the new code.
   await at(`/review/${moved}/variations?story=strong`);
-  await settled(perStory);
-  const strongTexts = await currentTexts();
+  const strongTexts = await settledTexts();
   await page.unroute(isReview);
   const lastMark = shownAt.at(-1);
   // The checks end after the render, and their results travel together later.
@@ -1769,19 +1909,26 @@ try {
       items[moved].variations.filter(({ isApproved }) => isApproved).length ===
       perStory,
   );
-  const sentAfter = posted
-    .slice(postsThen)
-    .filter(({ item }) => item === moved);
   await page.goBack();
-  await settled(perStory);
-  const plainTexts = await currentTexts();
+  const plainTexts = await settledTexts();
   isHeld = false;
   heldUpdates.forEach((release) => release());
-  // The first ones came before the studio knew the edit, and it refused them.
-  const sources = sentAfter
-    .filter(({ type }) => type === "mark-variations")
-    .map(({ source }) => source);
+  // Each late update could ask for one more Storybook, also after the mark. A
+  // restart comes after a second without an edit, so this waits longer.
+  await page.waitForTimeout(3000);
+  await settled(perStory);
+  const { run: runAtEnd } = await readRun();
+  check(
+    "The late updates cause no second restart",
+    runAtEnd - runOfEdit <= 1,
+    `${runAtEnd - runOfEdit} restarts, leaving at each mark: ${shownAt.map(({ gone }) => gone.join(" ") || "none").join(", ")}`,
+  );
+  // The first ones came before the studio knew the edit, or before Storybook
+  // started again. The server refused them.
+  const tooSoon = shownAt.slice(0, -1);
   const isNew = (text) => text?.includes("in blue");
+  if (![...strongTexts, ...plainTexts].every(isNew))
+    console.log("      texts:", JSON.stringify({ strongTexts, plainTexts }));
   const { source: newSource, variations } = current.items[moved];
   const conditions = {
     "the next group is new": strongTexts.every(isNew),
@@ -1793,10 +1940,13 @@ try {
       lastMark.texts.length === perStory &&
       lastMark.texts.every(isNew),
     "hot updates were late": heldUpdates.length > 0,
-    "the new code got the approval": sources.pop() === newSource,
-    "only old code was refused": sources.every(
-      (source) => source === oldSource,
+    "only old code or an old Storybook was refused": tooSoon.every(
+      ({ source, run }) => source === oldSource || run < lastMark.run,
     ),
+    // One edit needs one restart. A second one can come when Storybook writes a
+    // file while it starts.
+    "one edit started Storybook at most twice":
+      lastMark.run > runOfEdit && lastMark.run - runOfEdit <= 2,
     "the new code has results": variations.every(
       ({ story, issues }) => story !== "strong" || issues,
     ),
@@ -1806,8 +1956,8 @@ try {
     "While hot updates are late, only a page with the new code counts",
     broken.length === 0,
     broken.length > 0
-      ? `Not true: ${broken.join(", ")}`
-      : `${sources.length} refused, ${heldUpdates.length} messages held`,
+      ? `Not true: ${broken.join(", ")}. New code: ${newSource}. ${JSON.stringify(shownAt)}`
+      : `${tooSoon.length} refused, ${heldUpdates.length} messages held, ${lastMark.run - runOfEdit} restarts`,
   );
   check(
     "The old picture stays until the new page has rendered",
@@ -1823,7 +1973,10 @@ try {
   const note = (frame) => opened.push(frame);
   page.on("frameattached", note);
   const noteFile = join(app, `${draft}/approval-note.tsx`);
-  writeFileSync(noteFile, `${readFileSync(noteFile, "utf8")}// One\n`);
+  writeFileSync(
+    noteFile,
+    readFileSync(noteFile, "utf8").replace(">Note<", ">Another note<"),
+  );
   await page.waitForTimeout(4000);
   check(
     "An edit of another component opens no page again",
@@ -1831,30 +1984,81 @@ try {
     `${opened.length} pages`,
   );
 
-  // The same file, saved again just after a mark. Nobody knows what the page
-  // showed, so the mark goes and the page opens again.
+  // An edit just after a mark takes it back. After the restart, the new preview
+  // opens.
   const isMarked = ({ items }) =>
     items[moved].variations.some(
       ({ story, isApproved }) => story === "strong" && isApproved,
     );
   await one.click();
   await stateWith(isMarked);
-  writeFileSync(join(app, chipFile), readFileSync(join(app, chipFile)));
-  await page.getByText("changed just after you approved").waitFor();
-  await stateWith((state) => !isMarked(state));
-  await page.waitForTimeout(500);
-  const isOffAfter = await approveNext.isDisabled();
+  await restartAfter(() => edit("Three"));
   await canApprove();
   await allPassed();
   page.off("frameattached", note);
   check(
     "An edit just after a mark takes it back, and the previews open again",
-    isOffAfter && opened.length === perStory,
+    !isMarked(await readState()) && opened.length >= perStory,
     `${opened.length} pages`,
   );
-  writeFileSync(join(app, chipFile), `${chipText}// Four\n`);
+  edit("Four");
   await stateWith(
     ({ items }) => items[moved].code !== current.items[moved].code,
+  );
+  const { error: refusal = "" } = await sendOnce({
+    type: "mark-variations",
+    item: moved,
+    variations: await keysOf(moved),
+    isApproved: true,
+  });
+  check(
+    "Before the restart, no mark counts for the item that changed",
+    refusal.includes("changed after Storybook started") &&
+      !isMarked(await readState()),
+    refusal,
+  );
+  await canApprove();
+  await allPassed();
+
+  // An editor can save a file without a change just after a mark.
+  await one.click();
+  await stateWith(isMarked);
+  await restartAfter(() => edit("Four"));
+  await settled(perStory);
+  await page.waitForTimeout(1000);
+  check(
+    "A save without a change just after a mark keeps the mark",
+    isMarked(await readState()),
+  );
+
+  // The first results come from the Storybook before, and the server refuses
+  // them. The studio runs those checks again without another click.
+  await page.goto(`${origin}/review/${moved}/checks`);
+  await settled(1);
+  const uncheckedNow = ({ items }) =>
+    items[moved].variations.filter(({ issues }) => issues === null);
+  const { code: codeBefore } = (await readState()).items[moved];
+  const { run: runOfChecks } = await readRun();
+  const refusedBefore = refusals.length;
+  edit("Five");
+  await stateWith(({ items }) => items[moved].code !== codeBefore);
+  await button("Run checks").click();
+  await panel.getByRole("progressbar").waitFor();
+  const { run: runOfClick, isStarting: isTooLate } = await readRun();
+  await laterThan(runOfChecks);
+  await panel
+    .getByRole("progressbar")
+    .waitFor({ state: "detached", timeout: 90_000 });
+  const afterChecks = await stateWith(
+    (state) => uncheckedNow(state).length === 0,
+    30_000,
+  ).catch(readState);
+  check(
+    'After "Run checks" right before a restart, every variation is checked',
+    runOfClick === runOfChecks &&
+      !isTooLate &&
+      uncheckedNow(afterChecks).length === 0,
+    `${uncheckedNow(afterChecks).length} of ${total} unchecked, ${refusals.length - refusedBefore} answers refused before that`,
   );
   await page.goto(`${origin}/review/${moved}/variations?story=plain`);
   await settled(perStory);
@@ -1862,7 +2066,12 @@ try {
 
   // The story file and the sizes decide what a variation shows.
   const storyFile = join(app, `${ui}/approval-chip.stories.tsx`);
-  writeFileSync(storyFile, `${readFileSync(storyFile, "utf8")}// One\n`);
+  await restartAfter(() =>
+    writeFileSync(
+      storyFile,
+      readFileSync(storyFile, "utf8").replace("Strong chip", "Bold chip"),
+    ),
+  );
   await strip.getByText(`${total} of ${total} pending`).waitFor();
   await allPassed();
   check("An edit to the story file opens every variation again", true);
@@ -1958,6 +2167,7 @@ try {
     (state) =>
       state.items[docs.id].source !== oldDocs &&
       checkedDocs(state) === perStory,
+    45_000,
   );
   check("Every variation of a docs page is checked again after an edit", true);
 
@@ -1975,7 +2185,7 @@ try {
   await page.waitForTimeout(500);
   const during = await readState();
   await last;
-  await stateWith((state) => checkedDocs(state) === perStory);
+  await stateWith((state) => checkedDocs(state) === perStory, 45_000);
   const early = {
     "the approval still ran": during.approving !== null,
     "no result came during it": checkedDocs(during) === 0,
@@ -2076,6 +2286,10 @@ try {
     !(await problem.isVisible()),
   );
 
+  // A long list here means that an item was stale and should not have been.
+  console.log(
+    `      ${tooEarly.length} tries before a restart: ${[...new Set(tooEarly)].join(", ")}`,
+  );
   const words = await page.locator("body").innerText();
   check("The interface says only Approve", !/promot/i.test(words));
   check(
@@ -2083,10 +2297,12 @@ try {
     found.length === 0,
     [...new Set(found)].join("\n      "),
   );
+  errors.push(...previewErrors());
   check("No errors in the studio", errors.length === 0, errors.join(" | "));
 } catch (error) {
   check("The check ran to the end", false, error.stack);
   if (shots) await page?.screenshot({ path: join(shots, "failure.png") });
+  errors.push(...previewErrors());
   if (errors.length > 0) console.log(`Errors so far:\n${errors.join("\n")}`);
   const last = refusals.at(-1);
   if (last) console.log(`The last thing that the studio refused:\n${last}`);

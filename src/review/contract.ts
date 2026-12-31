@@ -369,15 +369,29 @@ export type ActionResult =
     }
   /**
    * `details` is the output of a failed command. `hasOtherPlan` when Approve
-   * would change other files than the dialog listed.
+   * would change other files than the dialog listed. `isStale` when a file of
+   * the item changed after Storybook started. `isForNow` when nobody knows yet
+   * whether the item uses that file, or while a preview still loads one, so the
+   * next try can work. `isStale` is there too then.
+   * `isFromOldPreview` when Storybook ended while the action waited.
    */
   | {
       ok: false;
       error: string;
       details?: string;
       hasOtherPlan?: true;
+      isStale?: true;
+      isForNow?: true;
+      isFromOldPreview?: true;
       state: ReviewState;
     };
+
+/** The server's answer to an action from a preview of a Storybook that has ended. */
+export interface OldPreviewResult {
+  ok: false;
+  error: string;
+  isFromOldPreview: true;
+}
 
 /** What Approve will do. The dialog shows it first. */
 export interface ApprovalPlan {

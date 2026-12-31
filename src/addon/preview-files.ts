@@ -1,0 +1,408 @@
+/** Finds the files behind preview addresses, including linked stylesheets. */
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  resolve,
+  win32,
+} from "node:path";
+import {
+  COMPONENT_FILE,
+  fileSpecifiers,
+  SCRIPT_FILE,
+  SHEET_FILE,
+  STYLE_FILE,
+  withoutQuery,
+  withoutTilde,
+} from "../core/imports";
+import { createAliasFinder } from "../core/paths";
+import { toPosixPath } from "../core/stories";
+import {
+  findPackageFolder,
+  resolveExportsSubpath,
+  splitPackageSpecifier,
+} from "../core/theme-files";
+
+/** As in Vite's `resolve.alias`. */
+export interface Alias {
+  find: string | RegExp;
+  replacement: string;
+}
+
+export const isSheet = (file: string): boolean =>
+  STYLE_FILE.test(file) ||
+  SHEET_FILE.test(file) ||
+  /\.(?:pcss|postcss|styl|stylus)$/.test(file);
+export const isScript = (file: string): boolean => SCRIPT_FILE.test(file);
+
+/** A path in the form that this folder compares, also on Windows. */
+export const pathOf = (...parts: string[]): string =>
+  toPosixPath(resolve(...parts));
+
+/** Canonical map key for a normalized path. Ignores case on Windows only. */
+export function pathKey(
+  file: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const normalized = toPosixPath(file);
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+export function readText(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** Identifies a file state on disk, including inode and status change time. */
+export function stampOf(file: string): string | undefined {
+  const found = statSync(file, { throwIfNoEntry: false });
+  return found?.isFile()
+    ? `${found.mtimeMs} ${found.ctimeMs} ${found.size} ${found.ino}`
+    : undefined;
+}
+
+const isFile = (path: string): boolean =>
+  statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+
+function realPathOf(file: string): string | null {
+  try {
+    return pathOf(realpathSync(file));
+  } catch {
+    return null;
+  }
+}
+
+/** Pure path resolution for a dev server URL, testable with Windows paths on Linux. */
+export function parseDevAddress(
+  root: string,
+  address: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(
+      new URL(address, "http://localhost").pathname,
+    );
+  } catch {
+    return null;
+  }
+  if (/^\/@(?!fs\/)|\/node_modules\/|\0/.test(pathname)) return null;
+  const outside = pathname.startsWith("/@fs/")
+    ? pathname.slice("/@fs".length)
+    : null;
+  // `/@fs/C:/app/a.ts` on Windows, and `/@fs/home/app/a.ts` elsewhere.
+  if (platform === "win32") {
+    const resolved =
+      outside === null
+        ? win32.resolve(root, pathname.replace(/^\/+/, ""))
+        : win32.resolve(outside.replace(/^\/(?=[a-z]:)/i, ""));
+    return toPosixPath(resolved);
+  }
+  return outside === null
+    ? toPosixPath(
+        posix.resolve(toPosixPath(root), pathname.replace(/^\/+/, "")),
+      )
+    : toPosixPath(posix.resolve(outside.replace(/^\/(?=[a-z]:)/i, "")));
+}
+
+/** The file behind an address of the dev server, or null for anything else. */
+export function fileAtAddress(root: string, address: string): string | null {
+  const file = parseDevAddress(root, address);
+  return file !== null && isFile(file) ? file : null;
+}
+
+/** The address without the time that a hot update adds. */
+export function cleanAddress(address: string): string {
+  const url = new URL(address, "http://localhost");
+  const query = url.search
+    .slice(1)
+    .split("&")
+    .filter((part) => !/^t=\d{13}$/.test(part))
+    .join("&");
+  return url.pathname + (query === "" ? "" : `?${query}`);
+}
+
+export interface PreviewFiles {
+  /** A preview asked for this address. */
+  note: (address: string) => void;
+  /**
+   * The addresses that hold the code of a file. A style sheet that another one
+   * imports has the address of that one. Empty when no preview has the file.
+   */
+  addressesOf: (file: string) => string[];
+  /**
+   * The file at an address, and the files behind its styles. Vite knows some of
+   * them only after it has compiled the sheet, so the answer can grow.
+   */
+  sourcesOf: (address: string) => string[];
+  /** A file of the previews contains the name of this file. */
+  isNamed: (file: string) => boolean;
+}
+
+export function createPreviewFiles(
+  root: string,
+  aliases: () => readonly Alias[],
+  /** What the builder has compiled into the sheets of a file. */
+  compiledInto: (file: string) => readonly string[] = () => [],
+): PreviewFiles {
+  /** Map from pathKey(file) to display path. */
+  const display = new Map<string, string>();
+  const addresses = new Map<string, Set<string>>();
+  /** Maps pathKey(realpath) -> Set<pathKey(logicalFile)> for symlinked files. */
+  const realLinks = new Map<string, Set<string>>();
+  /** The files that a sheet imports, for the time of the sheet. */
+  const imports = new Map<
+    string,
+    { stamp: string | undefined; files: string[] }
+  >();
+  const tsconfigTargets = createAliasFinder(root);
+
+  function linkRealPath(file: string, key: string) {
+    const real = realPathOf(file);
+    if (real === null) return;
+    const realKey = pathKey(real);
+    if (realKey === key) return;
+    const set = realLinks.get(realKey) ?? new Set();
+    set.add(key);
+    realLinks.set(realKey, set);
+  }
+
+  function keysFor(file: string): string[] {
+    const key = pathKey(file);
+    const found = new Set<string>([key]);
+    for (const linked of realLinks.get(key) ?? []) found.add(linked);
+    const real = realPathOf(file);
+    if (real !== null) {
+      const realKey = pathKey(real);
+      for (const linked of realLinks.get(realKey) ?? []) found.add(linked);
+    }
+    return [...found];
+  }
+
+  function probeSheet(base: string): string | null {
+    const folder = dirname(base);
+    const name = basename(base);
+    for (const one of [name, `_${name}`, `${name}/index`, `${name}/_index`])
+      for (const extension of [
+        "",
+        ".css",
+        ".scss",
+        ".sass",
+        ".less",
+        ".styl",
+        ".stylus",
+        ".pcss",
+        ".postcss",
+      ]) {
+        const file = join(folder, one + extension);
+        if (isFile(file)) return pathOf(file);
+      }
+    return null;
+  }
+
+  function find(specifier: string, from: string): string | null {
+    const loader = from.endsWith(".css") ? "css" : "sass";
+    const text = withoutTilde(withoutQuery(specifier), loader);
+    const alias = aliases().find(({ find: one }) =>
+      typeof one === "string"
+        ? one.endsWith("/")
+          ? text.startsWith(one)
+          : text === one || text.startsWith(`${one}/`)
+        : text.search(one) !== -1,
+    );
+    if (alias) {
+      const replaced = text.replace(alias.find, alias.replacement);
+      const base = isAbsolute(replaced) ? replaced : resolve(root, replaced);
+      return probeSheet(base);
+    }
+    // Root-relative Vite imports like `@import "/src/parts/tokens.css"` resolve from root.
+    if (text.startsWith("/")) {
+      return probeSheet(join(root, text)) ?? probeSheet(text);
+    }
+    if (!text.startsWith(".")) {
+      for (const target of tsconfigTargets(text)) {
+        const hit = probeSheet(target);
+        if (hit !== null) return hit;
+      }
+    }
+    const base = isAbsolute(text) ? text : join(dirname(from), text);
+    return probeSheet(base) ?? packageSheet(text, from);
+  }
+
+  function packageSheet(specifier: string, from: string): string | null {
+    if (specifier.startsWith(".") || isAbsolute(specifier)) return null;
+    const parts = splitPackageSpecifier(specifier);
+    const folder = parts && findPackageFolder(from, parts.name);
+    if (!parts || !folder) return null;
+    const manifest = readManifest(join(folder, "package.json"));
+    const condition = from.endsWith(".less")
+      ? "less"
+      : SHEET_FILE.test(from)
+        ? "sass"
+        : "style";
+    const target = resolveExportsSubpath(manifest.exports, parts.subpath, [
+      condition,
+      "style",
+      "import",
+      "browser",
+      "development",
+      "default",
+    ]);
+    const entry = (value: unknown) =>
+      typeof value === "string" ? probeSheet(join(folder, value)) : null;
+    const selected = entry(target);
+    if (selected !== null && isSheet(selected)) return selected;
+    if (parts.subpath !== ".") return entry(parts.subpath);
+    for (const field of new Set([condition, "style", "sass", "less", "main"])) {
+      const hit = entry(manifest[field]);
+      if (hit !== null && isSheet(hit)) return hit;
+    }
+    return probeSheet(join(folder, "index"));
+  }
+
+  function importsOf(sheet: string): string[] {
+    const key = pathKey(sheet);
+    const stamp = stampOf(sheet);
+    const known = imports.get(key);
+    if (known !== undefined && known.stamp === stamp) return known.files;
+    const text = readText(sheet) ?? "";
+    const sources = fileSpecifiers(text, sheet);
+    if (/\.styl(?:us)?$/.test(sheet))
+      for (const match of text.matchAll(
+        /^\s*@(?:import|require)\s+["']([^"']+)["']/gm,
+      )) {
+        const name = match[1];
+        if (name)
+          sources.push({
+            text: name,
+            start: match.index,
+            end: match.index + match[0].length,
+          });
+      }
+    const own = new Set<string>();
+    for (const source of sources) {
+      if (
+        source.isUnclear ||
+        /^(?:https?:|data:|sass:|#|\/\/)/i.test(source.text)
+      )
+        continue;
+      const found = find(source.text, sheet);
+      if (found === null) continue;
+      const real = realPathOf(found);
+      if (real !== null && !real.includes("/node_modules/")) own.add(real);
+    }
+    const names = [...own];
+    imports.set(key, { stamp, files: names });
+    return names;
+  }
+
+  /**
+   * The sheets that the builder has compiled into this file. It also records each
+   * script that Tailwind only searches for classes, and no sheet has those.
+   */
+  function compiledOf(file: string): string[] {
+    const real = realPathOf(file);
+    const paths = new Set([file, ...(real === null ? [] : [real])]);
+    return (
+      [...paths]
+        .flatMap((path) => compiledInto(path))
+        .filter(isSheet)
+        // A package of the repository is a link in node_modules.
+        .flatMap((path) => realPathOf(path) ?? [])
+        .filter((path) => !path.includes("/node_modules/"))
+    );
+  }
+
+  /** Every file that the styles of a file lead to, without the file. */
+  function closureOf(start: string): string[] {
+    const found: string[] = [];
+    const seen = new Set([pathKey(start)]);
+    const open = [start];
+    for (let one = open.pop(); one !== undefined; one = open.pop())
+      for (const file of [
+        ...(isSheet(one) ? importsOf(one) : []),
+        ...compiledOf(one),
+      ]) {
+        const key = pathKey(file);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        found.push(file);
+        if (isSheet(file)) open.push(file);
+      }
+    return found;
+  }
+
+  /** Each imported file key, with the sheet keys that the previews load. */
+  function imported(): Map<string, Set<string>> {
+    const found = new Map<string, Set<string>>();
+    for (const sheetKey of addresses.keys()) {
+      const sheet = display.get(sheetKey);
+      if (sheet === undefined || !isSheet(sheet)) continue;
+      for (const file of closureOf(sheet)) {
+        const depKey = pathKey(file);
+        found.set(depKey, (found.get(depKey) ?? new Set()).add(sheetKey));
+      }
+    }
+    return found;
+  }
+
+  return {
+    note(address) {
+      const file = fileAtAddress(root, address);
+      if (file === null) return;
+      const key = pathKey(file);
+      display.set(key, file);
+      linkRealPath(file, key);
+      const known = addresses.get(key) ?? new Set();
+      addresses.set(key, known.add(cleanAddress(address)));
+      // Keep the paths of imported sheets, including a symlink's target.
+      if (isSheet(file)) closureOf(file);
+    },
+    addressesOf(file) {
+      const deps = imported();
+      const urls = new Set<string>();
+      for (const key of keysFor(file)) {
+        for (const url of addresses.get(key) ?? []) urls.add(url);
+        for (const sheetKey of deps.get(key) ?? [])
+          for (const url of addresses.get(sheetKey) ?? []) urls.add(url);
+      }
+      return [...urls];
+    },
+    sourcesOf(address) {
+      const file = parseDevAddress(root, address);
+      if (file === null) return [];
+      // A Vue, Svelte or Astro file can have sheets of its own.
+      return isSheet(file) || COMPONENT_FILE.test(file)
+        ? [file, ...closureOf(file)]
+        : [file];
+    },
+    isNamed(file) {
+      const name = basename(file);
+      return [...addresses.keys()].some((key) => {
+        const shown = display.get(key);
+        return shown !== undefined && readText(shown)?.includes(name) === true;
+      });
+    },
+  };
+}
+
+function readManifest(file: string): Record<string, unknown> {
+  try {
+    const manifest: unknown = JSON.parse(readText(file) ?? "");
+    if (
+      typeof manifest === "object" &&
+      manifest !== null &&
+      !Array.isArray(manifest)
+    )
+      return Object.fromEntries(Object.entries(manifest));
+  } catch {
+    // A package manager may be replacing the file.
+  }
+  return {};
+}

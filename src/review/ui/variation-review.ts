@@ -1,15 +1,20 @@
 /** Moves the reviewer from one group of variations to the next. */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BUILT, formatAddress, type View } from "../address";
-import type { ReviewState, Variation, VariationKey } from "../contract";
+import type { ReviewState, Variation } from "../contract";
 import type { ReviewItem } from "../items";
 import { flaggedVariations } from "../places";
 import { useAction, useStudio } from "./context";
 import type { Failure } from "./data";
 import { isWorkspaceCovered } from "./drawer";
 import { type Group, type GroupSize, nextGroup, variationsIn } from "./groups";
-import { type Picked, type Previews, settlePicks, sightOf } from "./previews";
-import { isLate } from "./reports";
+import {
+  type Picked,
+  previewsOf,
+  type Previews,
+  settlePicks,
+  sightOf,
+} from "./previews";
 import { isTyping } from "./shortcuts";
 import { firstOpenStep, isCovered } from "./status";
 import { currentAddress, navigate } from "./use-address";
@@ -60,18 +65,12 @@ function keepOrAdd<T>(list: readonly [T, ...T[]], value: T): [T, ...T[]] {
 export function useVariationReview(
   view: View,
   state: ReviewState | null,
-  previews: Previews,
+  allPreviews: Previews,
   /** A panel can hide the previews. */
   cover: { isOn: boolean; close: () => void },
-): {
-  current: VariationReview | null;
-  /**
-   * Takes back the marks that this page sent just now, because they can be about
-   * old code. The answer is false when there was nothing to take back.
-   */
-  takeBackMarks: (item: string) => Promise<boolean>;
-} {
-  const { project, links, act } = useStudio();
+): VariationReview | null {
+  const { project, storybook, links } = useStudio();
+  const previews = previewsOf(allPreviews, storybook.run);
   const { run, isRunning, failure } = useAction();
   /** The item of the last action. Its error says nothing about another one. */
   const [marked, setMarked] = useState<string | null>(null);
@@ -145,25 +144,6 @@ export function useVariationReview(
     (variation) => sight(variation) === "failed",
   );
 
-  const sent = useRef<{ item: string; key: VariationKey; at: number }[]>([]);
-  async function takeBackMarks(id: string) {
-    const late = sent.current.filter(
-      (mark) => mark.item === id && isLate(mark),
-    );
-    sent.current = sent.current.filter((mark) => !late.includes(mark));
-    const source = state?.items[id]?.source;
-    if (late.length === 0 || source === undefined) return false;
-    // Not the source of the mark. A mark of an older source would come back with
-    // that source, and this writes over it.
-    const outcome = await act({
-      type: "mark-variations",
-      item: id,
-      source,
-      variations: late.map(({ key }) => key),
-      isApproved: false,
-    });
-    return outcome.ok;
-  }
   async function mark(changing: readonly Variation[], isApproved: boolean) {
     const changed = changing.filter(
       (variation) =>
@@ -173,17 +153,17 @@ export function useVariationReview(
     if (!item || !review || changed.length === 0) return null;
     setMarked(item.id);
     setDropped(null);
-    if (isApproved)
-      sent.current.push(
-        ...changed.map(({ key }) => ({ item: item.id, key, at: Date.now() })),
-      );
-    return run({
-      type: "mark-variations",
-      item: item.id,
-      source: review.source,
-      variations: changed.map(({ key }) => key),
-      isApproved,
-    });
+    return run(
+      {
+        type: "mark-variations",
+        item: item.id,
+        source: review.source,
+        variations: changed.map(({ key }) => key),
+        isApproved,
+      },
+      // The previews that the reviewer saw are of this one.
+      storybook.run,
+    );
   }
   function next() {
     const group = nextGroup(variations, shown, size.current, flagged);
@@ -220,7 +200,7 @@ export function useVariationReview(
     if (isPending(variation))
       setPicks((before) => [
         ...before.filter(({ key }) => key !== variation.key),
-        { item: item.id, key: variation.key, code, source },
+        { item: item.id, key: variation.key, code, source, run: storybook.run },
       ]);
     if (shown.includes(variation)) return;
     navigate(
@@ -238,13 +218,15 @@ export function useVariationReview(
     );
   }
   useEffect(() => {
-    if (picks.length === 0 || cover.isOn) return;
+    if (picks.length === 0) return;
     if (!isOpen || !item || !review) {
       setPicks([]);
       return;
     }
     const { waiting, ready, reason } = settlePicks({
-      ...{ picks, item, review, shown, previews },
+      ...{ picks, item, review, shown },
+      previews: cover.isOn ? new Map() : previews,
+      run: storybook.run,
     });
     if (waiting.length === picks.length) return;
     setPicks(waiting);
@@ -278,7 +260,7 @@ export function useVariationReview(
     return () => window.removeEventListener("keydown", listen);
   }, []);
 
-  if (!isOpen) return { current: null, takeBackMarks };
+  if (!isOpen) return null;
   const keys = new Set(shown.map(({ key }) => key));
   const pending = variations.filter(isPending);
   const current: VariationReview = {
@@ -286,7 +268,8 @@ export function useVariationReview(
     isSeen: (variation) => sight(variation) === "seen",
     isFlagged: ({ key, isApproved }) => !isApproved && flagged.has(key),
     approved: variations.filter(({ isApproved }) => isApproved).length,
-    isWaiting: ({ key }) => picks.some((other) => other.key === key),
+    isWaiting: ({ key }) =>
+      picks.some((other) => other.key === key && other.run === storybook.run),
     failure:
       dropped?.at === currentAddress()
         ? dropped
@@ -298,5 +281,5 @@ export function useVariationReview(
     approveNext: () => void approveNext(),
     next: pending.some(({ key }) => !keys.has(key)) ? next : null,
   };
-  return { current, takeBackMarks };
+  return current;
 }

@@ -4,17 +4,42 @@ import type { ColorScheme } from "../theme/types";
 
 export const REVIEW_CHANNEL = "design-kit-review";
 
-/** Vite sends this event when a file changes. Its data is an `Edit`. */
-export const EDIT_EVENT = "design-kit:edit";
+/**
+ * Storybook sends this event when the builder has seen a changed file. Its data
+ * is an `Edit`.
+ */
+export const EDIT_EVENT = "design-kit/edit";
+/** `GET <path>?since=<number of the page>` returns the edits after that page. */
+export const EDITS_PATH = "/__design-kit/edits";
+
+/**
+ * `GET` returns the `PreviewReport` of `preview-report.ts`. A preview page sends
+ * `PageLoads` to the same address.
+ */
+export const PREVIEW_FILES_PATH = "/__design-kit/files";
+
+/** The addresses that the page of a story has loaded. */
+export interface PageLoads {
+  /** A name that only this page has. The studio shows several stories in one. */
+  page: string;
+  /** The story that the page showed when the files came. */
+  story: string;
+  addresses: string[];
+  /** The page closes, and nobody will see it again. */
+  isGone: boolean;
+}
 
 export interface Edit {
-  /** The addresses of the file's modules. */
-  urls: string[];
+  /**
+   * The addresses with the code of the file. Null when nobody knows them, and
+   * then every page counts as old.
+   */
+  urls: string[] | null;
   /** The first page that can only have the new code. */
   page: number;
 }
 
-/** The first script of a preview page has the number of the page here. */
+/** The review script of a preview page has the number of the page here. */
 export const PAGE_ATTRIBUTE = "data-design-kit-page";
 
 export interface ReviewRect {

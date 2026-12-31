@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright";
+import { watchPreviewErrors } from "./preview-errors.mjs";
 import { startAgent } from "./review-agent.mjs";
 
 const app = resolve(process.argv[2]);
@@ -175,7 +176,7 @@ try {
   page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  const previewErrors = await watchPreviewErrors(page, origin);
   page.on("response", async (response) => {
     if (response.status() < 400 || !response.url().startsWith(origin)) return;
     errors.push(`${response.status()} ${response.url()}`);
@@ -257,6 +258,30 @@ try {
       count,
       { timeout: 45_000 },
     );
+  /**
+   * Waits for the restart after a change to a file behind the item on the screen,
+   * and for the page to hear of it.
+   */
+  const restartAfter = async (change) => {
+    const readStorybook = async (response) => {
+      const isAnswer =
+        new URL(response.url()).pathname === "/_design-kit/storybook";
+      return isAnswer ? response.json().catch(() => null) : null;
+    };
+    const { run } = await (
+      await context.request.get(`${origin}/_design-kit/storybook`)
+    ).json();
+    const heard = page.waitForResponse(
+      async (response) => {
+        const now = await readStorybook(response);
+        return now !== null && !now.isStarting && now.run > run;
+      },
+      { timeout: 60_000 },
+    );
+    await change();
+    await heard;
+    await page.waitForTimeout(300);
+  };
   const open = async (path, count) => {
     await page.goto(url + path);
     await settled(count);
@@ -951,9 +976,13 @@ try {
   check("The button hides the pins", true);
   // Someone edits the component while its preview is open.
   const boardFile = join(app, folder, "board.tsx");
-  writeFileSync(
-    boardFile,
-    board.replace("padding: 20, width", "padding: 45, width"),
+  // Each edit causes a restart. The next edit waits for it, because one restart
+  // can take two edits, and the check would then wait for a second one.
+  const wider = restartAfter(() =>
+    writeFileSync(
+      boardFile,
+      board.replace("padding: 20, width", "padding: 45, width"),
+    ),
   );
   await page.waitForFunction(
     () => !document.querySelector(".frame .preview[data-loading]"),
@@ -967,9 +996,13 @@ try {
     await page.waitForTimeout(200);
   }
   const edited = await isAt(3, title);
-  writeFileSync(
-    boardFile,
-    board.replace("<h2 ", "<h4 ").replace("</h2>", "</h4>"),
+  await wider;
+  await settled();
+  const renamed = restartAfter(() =>
+    writeFileSync(
+      boardFile,
+      board.replace("<h2 ", "<h4 ").replace("</h2>", "</h4>"),
+    ),
   );
   const lost = page.locator(".pin.lost");
   // Every element is gone for a moment while the page takes the edit.
@@ -990,7 +1023,11 @@ try {
     `${edited} px, ${await lost.getAttribute("aria-label")}`,
   );
   await look("pin-lost");
-  writeFileSync(boardFile, board);
+  await renamed;
+  await settled();
+  // A click during the restart would find no preview.
+  await restartAfter(() => writeFileSync(boardFile, board));
+  await settled();
   await page.waitForFunction(
     () => !document.querySelector(".pin.lost"),
     undefined,
@@ -1351,6 +1388,66 @@ try {
   );
   await page.setViewportSize({ width: 1500, height: 900 });
 
+  // ---- A file that takes over an import, so Storybook starts again
+
+  await open("/library/comments-board");
+  await setInspect(true);
+  await preview.getByRole("button", { name: /Clicked/ }).click();
+  await field.fill("Not saved yet");
+  const countBefore = (await readComments()).length;
+  const notice = page.locator(".frame .preview.waiting");
+  const oneBadge = preview.locator(".list strong").first();
+  const readProps = async () => {
+    // The answer waits for the next Storybook.
+    const answer = await context.request.get(
+      `${origin}/_design-kit/props?id=comments-row`,
+    );
+    return answer.ok() ? Object.keys((await answer.json()).argTypes) : [];
+  };
+  const taking = join(app, folder, "badge.js");
+  const texts = [await oneBadge.innerText()];
+  const notices = [];
+  const propsThen = [];
+  for (const isAdded of [true, false]) {
+    if (isAdded)
+      // Vite looks for ".js" before ".tsx".
+      writeFileSync(
+        taking,
+        `import { createElement } from "react";
+export const Badge = () => createElement("strong", null, "Taken over");
+`,
+      );
+    else rmSync(taking);
+    await notice.waitFor({ timeout: 20_000 });
+    notices.push(await notice.innerText());
+    if (shots && isAdded)
+      await page.screenshot({ path: join(shots, "restart.png") });
+    propsThen.push((await readProps()).join());
+    await settled();
+    texts.push(await oneBadge.innerText());
+  }
+  check(
+    "The previews say that Storybook starts again, and then open by themselves",
+    notices.length === 2 &&
+      notices.every((text) => text.startsWith("Storybook starts again,")) &&
+      texts.join() === "One badge,Taken over,One badge",
+    texts.join(),
+  );
+  await box.waitFor();
+  check(
+    "The comments and an unsaved one stay during a restart",
+    (await field.inputValue()) === "Not saved yet" &&
+      (await readComments()).length === countBefore,
+  );
+  check(
+    "The prop types wait for the restart and show no error",
+    propsThen.every((names) => names === "name") &&
+      (await page.locator(".propEditor").count()) === 1 &&
+      (await page.locator(".details [role=alert]").count()) === 0,
+    propsThen.join(" | "),
+  );
+  await field.press("Escape");
+
   // ---- An item that leaves the app
 
   await open("/library/comments-row", null);
@@ -1402,10 +1499,14 @@ try {
   );
 
   check("axe finds nothing", found.length === 0, found.join("\n      "));
+  errors.push(...previewErrors());
   check(
     "No error in the page",
     errors.length === 0,
-    [...new Set(errors)].join("\n      "),
+    [
+      ...new Set(errors),
+      ...(output.match(/^Storybook starts again.*$/gm) ?? []),
+    ].join("\n      "),
   );
 } catch (error) {
   check("The check ran to the end", false, error.stack);

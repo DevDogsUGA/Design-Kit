@@ -252,6 +252,11 @@ export async function runApproval(
      */
     planned: ApprovalPlan["files"];
     /**
+     * Runs right before the first file moves. A sentence for the reviewer stops
+     * the approval. An approval that moves no file only has `confirm`.
+     */
+    beforeWrite?: () => Promise<string | null>;
+    /**
      * Runs when every other file is in place, directly before the write of this
      * approval. `changes` has every file that the approval wrote or moved so
      * far. A sentence for the reviewer stops it.
@@ -421,8 +426,15 @@ export async function runApproval(
       component,
       {
         onStep,
-        beforeMove: async () =>
-          assertSame(reviewed, await readFiles(item.file), "after the review"),
+        beforeMove: async () => {
+          const problem = await options.beforeWrite?.();
+          if (problem)
+            throw new CommandFailure(
+              1,
+              errorDiagnostic("approve.stopped", problem),
+            );
+          assertSame(reviewed, await readFiles(item.file), "after the review");
+        },
         afterMove: async (change) => {
           storyFile = movedPath(item.file, change);
           const moved = listChanges(change, appDir);

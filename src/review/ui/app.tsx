@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import {
+  BUILT,
   choose,
   formatAddress,
   formatSiteAddress,
@@ -39,7 +40,7 @@ import type { ReviewProject } from "../project";
 import type { PropValue } from "../props";
 import { pageAt } from "../site";
 import { useAnnotations } from "./annotations";
-import type { Approval, SeenApproval } from "./approve";
+import { type Approval, refusedApproval, type SeenApproval } from "./approve";
 import { ViewBar } from "./bars";
 import { type Reports, useChecks } from "./check-run";
 import { listCommands, type Picks } from "./commands";
@@ -51,7 +52,13 @@ import {
   useDesigns,
   useStudio,
 } from "./context";
-import { type Act, useProject, useReview } from "./data";
+import {
+  type Act,
+  type Outcome,
+  useProject,
+  useReview,
+  useStorybook,
+} from "./data";
 import { Details } from "./details";
 import { type Side, useDrawer } from "./drawer";
 import { ConnectDialog, type OnSent } from "./feedback";
@@ -103,7 +110,9 @@ interface Toast {
 }
 
 export function App() {
-  const review = useReview();
+  const needsResult = useRef<string | null>(null);
+  const { storybook, run } = useStorybook(needsResult);
+  const review = useReview(run);
   const { project, error: projectError } = useProject(review.state);
   // A stopped server gives both the same error.
   const error = projectError ?? review.error;
@@ -122,6 +131,12 @@ export function App() {
       ? behindSite(shown, project, pages)
       : readAddress({ pathname, search }, project);
   }, [address, project, shown, pages]);
+  useLayoutEffect(() => {
+    needsResult.current =
+      !shown && view?.item?.isBuilt && view.designs.includes(BUILT)
+        ? view.item.id
+        : null;
+  }, [shown, view]);
   /** What the header's links lead back to. */
   const [last, setLast] = useState<{ item: string | null; site: string }>({
     ...{ item: null, site: "" },
@@ -132,8 +147,9 @@ export function App() {
   const studio = useMemo<Studio | null>(
     () =>
       project &&
+      storybook &&
       view && {
-        ...{ project, state, act, site },
+        ...{ project, storybook, state, act, site },
         links: linksFrom(
           view,
           project,
@@ -141,7 +157,7 @@ export function App() {
           last.site || firstPage(site, project),
         ),
       },
-    [project, view, state, act, site, last.site],
+    [project, storybook, view, state, act, site, last.site],
   );
   if (!studio || !view)
     return (
@@ -275,24 +291,28 @@ function useApproval({
   approval: Approval | null;
   approve: (item: ReviewItem, seen: SeenApproval) => void;
 } {
-  const { project, state } = useStudio();
+  const { project, state, storybook } = useStudio();
   const [approval, setApproval] = useState<Approval | null>(null);
   const done = useRef(onDone);
+  const runNow = useRef(storybook.run);
   useLayoutEffect(() => {
     done.current = onDone;
+    runNow.current = storybook.run;
   });
   async function approve(item: ReviewItem, seen: SeenApproval) {
+    const atRun = storybook.run;
     setApproval({ item: item.id, isRunning: true, failure: null });
     // The server refuses the item when one of these results is a failure.
     const unsaved = await flush();
-    const outcome = unsaved
-      ? ({ ok: false, ...unsaved } as const)
-      : await act({ type: "approve", item: item.id, ...seen });
+    const outcome: Outcome = unsaved
+      ? { ok: false, ...unsaved }
+      : await act({ type: "approve", item: item.id, ...seen }, atRun);
     if (!outcome.ok) {
-      setApproval({
-        ...{ item: item.id, isRunning: false, failure: outcome },
-        hasOtherPlan: "hasOtherPlan" in outcome && outcome.hasOtherPlan,
-      });
+      setApproval(
+        refusedApproval(item.id, outcome, {
+          ...{ askedAt: atRun, now: runNow.current },
+        }),
+      );
       return;
     }
     setApproval(null);
@@ -355,7 +375,7 @@ function Workspace({
 }) {
   const studio = useStudio();
   const isOnSite = site !== null;
-  const { project, state, act, links } = studio;
+  const { project, storybook, state, act, links } = studio;
   const { area, item, step } = view;
   const review = item ? state?.items[item.id] : undefined;
   const { nameOf } = useDesigns();
@@ -413,7 +433,7 @@ function Workspace({
 
   useRedirects(view, isOnSite);
   const { previews, show: showPreview } = usePreviews();
-  const { current, takeBackMarks } = useVariationReview(view, state, previews, {
+  const current = useVariationReview(view, state, previews, {
     isOn: isCovered,
     close: () => setDrawer(null),
   });
@@ -421,7 +441,7 @@ function Workspace({
     reports,
     checks,
     frames: checkFrames,
-  } = useChecks(project, act, state);
+  } = useChecks(project, act, state, storybook);
   const { approval, approve } = useApproval({
     act,
     flush: reports.flush,
@@ -722,6 +742,16 @@ function Workspace({
             />
           )}
           <div className="workspace">
+            {item &&
+              !site &&
+              !storybook.isStarting &&
+              storybook.waitingFor?.item === item.id && (
+                <p className="notice" role="status">
+                  {storybook.waitingFor.file} changed. Storybook starts again
+                  when the edits pause. Checks and marks count after the new
+                  preview opens.
+                </p>
+              )}
             {site && siteActions && (
               <SitePreview
                 {...{ site, tool, compare }}
@@ -745,15 +775,6 @@ function Workspace({
               <Stage
                 {...{ view, item, review, current, edits, tool, compare }}
                 report={reports.report}
-                onStale={(changed) => {
-                  reports.takeBack(changed);
-                  void takeBackMarks(changed.id).then((isTaken) => {
-                    if (isTaken)
-                      say(
-                        `${changed.name} changed just after you approved a variation. Approve it again.`,
-                      );
-                  });
-                }}
                 show={showPreview}
                 full={{ isOn: isFull, set: setFull }}
                 onIsolate={isolate}

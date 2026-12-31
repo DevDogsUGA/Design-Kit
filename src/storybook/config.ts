@@ -17,6 +17,7 @@ import {
   type AgentationDecoratorOptions,
   createAgentationDecorator,
 } from "./agentation";
+import { REVIEW_ADDON } from "./review-settings";
 import { createStorybookViteConfig, type FilterPluginsOptions } from "./vite";
 
 /**
@@ -87,6 +88,9 @@ export function createStorybookMain(
         "@storybook/addon-vitest",
         "storybook-addon-tag-badges",
         ...(options.addons ?? []),
+        // It works only for `design-kit review` and `design-kit bundle`. The last
+        // addon puts its script in front of what the others add to a preview.
+        REVIEW_ADDON,
       ]),
     ],
     staticDirs: options.staticDirs ?? [],
