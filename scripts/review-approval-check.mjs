@@ -355,7 +355,17 @@ try {
     () => devtools.send("HeapProfiler.collectGarbage").catch(() => {}),
     10_000,
   ).unref();
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => {
+    // Storybook ends while its old preview reads the list of stories, or while
+    // the Vite client of that preview connects. The studio opens it again.
+    const isOldPreview =
+      (error.message === "Failed to fetch" &&
+        error.stack?.includes("getStoryIndexFromServer")) ||
+      (error.message.startsWith("WebSocket closed without opened") &&
+        error.stack?.includes("/@vite/client"));
+    if (!isOldPreview)
+      errors.push(`${error.message} ${error.stack?.split("\n")[1] ?? ""}`);
+  });
   page.on("console", (message) => {
     const { url } = message.location();
     // The next listener says more about a request that failed.
@@ -484,6 +494,30 @@ try {
       count,
       { timeout: 45_000 },
     );
+  };
+  /**
+   * Waits for the restart after a change to a file behind the item on the screen,
+   * and for the page to hear of it.
+   */
+  const restartAfter = async (change) => {
+    const readStorybook = async (response) => {
+      const isAnswer =
+        new URL(response.url()).pathname === "/_design-kit/storybook";
+      return isAnswer ? response.json().catch(() => null) : null;
+    };
+    const { run } = await (
+      await context.request.get(`${origin}/_design-kit/storybook`)
+    ).json();
+    const heard = page.waitForResponse(
+      async (response) => {
+        const now = await readStorybook(response);
+        return now !== null && !now.isStarting && now.run > run;
+      },
+      { timeout: 60_000 },
+    );
+    await change();
+    await heard;
+    await page.waitForTimeout(300);
   };
   const panel = page.getByRole("complementary", { name: "Review panel" });
   const list = page.getByRole("complementary", { name: "Items" });
@@ -759,7 +793,7 @@ try {
     );
     return (await answer.json()).version;
   };
-  const send = async (action) => {
+  const sendOnce = async (action) => {
     // An action about a decision names no item.
     const item = action.decision ? undefined : (action.item ?? tag.id);
     const source = item && (await readState()).items[item].source;
@@ -775,8 +809,18 @@ try {
       data: { item, source, plan, ...action },
       timeout: APPROVAL_MS,
     });
-    const { ok, error } = await answer.json();
-    if (!ok) throw new Error(error);
+    return answer.json();
+  };
+  /** As a person does, it tries again after Storybook has started again. */
+  const send = async (action) => {
+    const end = Date.now() + 60_000;
+    for (;;) {
+      const answer = await sendOnce(action);
+      if (answer.ok) return;
+      const isEarly = answer.isStale || answer.isFromOldPreview;
+      if (!isEarly || Date.now() > end) throw new Error(answer.error);
+      await sleep(500);
+    }
   };
   const versionOf = async (decision) =>
     (await readState()).decisions.find(({ id }) => id === decision).version;
@@ -811,15 +855,23 @@ try {
     .waitFor();
   const isWaiting = await button("Approve").isDisabled();
   await openNextOf(tag.name);
+  const pathThen = await path();
   await other;
   const tagNow = (await readState()).project.items.find(({ file }) =>
     file.endsWith("approval-tag.stories.tsx"),
   ).id;
-  await stateWith(() =>
-    posted.some(
-      ({ type, item, results }) =>
-        type === "report-checks" && item === tagNow && results.length > 0,
-    ),
+  // Its files moved, and only an item on the screen starts Storybook again.
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox").fill(tag.name);
+  await page.getByRole("option", { name: tag.name }).first().waitFor();
+  await page.keyboard.press("Enter");
+  await stateWith(
+    () =>
+      posted.some(
+        ({ type, item, results }) =>
+          type === "report-checks" && item === tagNow && results.length > 0,
+      ),
+    45_000,
   );
   check(
     "A check that an approval interrupts runs again under the new id",
@@ -827,8 +879,8 @@ try {
   );
   check(
     "The page follows an approval that another studio runs",
-    isWaiting && !(await path()).includes("approval-tag"),
-    await path(),
+    isWaiting && !pathThen.includes("approval-tag"),
+    pathThen,
   );
 
   // The third draft goes through every step. From here to its approval, the
@@ -1529,13 +1581,15 @@ try {
   const checked = async () =>
     (await readState()).items[moved].variations.filter(({ issues }) => issues)
       .length;
-  edit("One");
+  await restartAfter(() => edit("One"));
   await details.getByText("Changed since approval").waitFor();
-  await page.waitForTimeout(4000);
+  await settled(1);
+  await page.waitForTimeout(3000);
   const again = await checked();
   await details.getByLabel("label").fill("Edited");
-  edit("Two");
-  await page.waitForTimeout(5000);
+  await restartAfter(() => edit("Two"));
+  await settled(1);
+  await page.waitForTimeout(3000);
   const edited = await checked();
   check(
     "New source is checked again, and edited props are not",
@@ -1643,18 +1697,29 @@ try {
     .getByText("Checks passed");
   const allPassed = () => passed.nth(perStory - 1).waitFor({ timeout: 30_000 });
   await allPassed();
-  // The page takes back a younger result at an edit, and learns the new state.
-  await page.waitForTimeout(5000);
+  // The withdrawal changed files, so Storybook may still have to start again.
+  // The server takes this result only after that.
+  const [firstKey] = await keysOf(moved);
+  await send({
+    type: "report-checks",
+    item: moved,
+    results: [{ variation: firstKey, issues: [] }],
+  });
+  await page.waitForTimeout(3000);
+  await settled(perStory);
   const hear = await deafen();
   const pages = [];
   const count = (frame) => pages.push(frame);
   page.on("frameattached", count);
   await page.evaluate(() => void window.keepMessages());
-  edit("Three");
-  await one.click();
-  await strip.getByText("changed after you opened it").waitFor();
-  await page.evaluate(() => window.sendMessages());
-  const refused = (await readState()).items[moved];
+  let refused;
+  await restartAfter(async () => {
+    edit("Three");
+    await one.click();
+    await strip.getByText("changed after Storybook started").waitFor();
+    await page.evaluate(() => window.sendMessages());
+    refused = (await readState()).items[moved];
+  });
   await settled(perStory);
   page.off("frameattached", count);
   await hear();
@@ -1662,8 +1727,10 @@ try {
   check(
     "A click on an old version is refused, and its previews load again",
     refused.variations.every(({ isApproved }) => !isApproved) &&
-      // Once for the new code, and once more when Vite announces the edit late.
-      [perStory, perStory * 2].includes(pages.length) &&
+      // Each for the new code and after the restart, and some once more when Vite
+      // announces the edit late.
+      pages.length >= perStory &&
+      pages.length <= perStory * 3 &&
       posted.at(-1).type === "report-checks" &&
       (await page.getByRole("alert").count()) === 1,
     `${pages.length} pages`,
@@ -1842,29 +1909,51 @@ try {
     `${opened.length} pages`,
   );
 
-  // An edit just after a mark takes it back and opens the new preview.
+  // An edit just after a mark takes it back. After the restart, the new preview
+  // opens.
   const isMarked = ({ items }) =>
     items[moved].variations.some(
       ({ story, isApproved }) => story === "strong" && isApproved,
     );
   await one.click();
   await stateWith(isMarked);
-  edit("Three");
-  await page.getByText("changed just after you approved").waitFor();
-  await stateWith((state) => !isMarked(state));
-  await page.waitForTimeout(500);
-  const isOffAfter = await approveNext.isDisabled();
+  await restartAfter(() => edit("Three"));
   await canApprove();
   await allPassed();
   page.off("frameattached", note);
   check(
     "An edit just after a mark takes it back, and the previews open again",
-    isOffAfter && opened.length === perStory,
+    !isMarked(await readState()) && opened.length >= perStory,
     `${opened.length} pages`,
   );
   edit("Four");
   await stateWith(
     ({ items }) => items[moved].code !== current.items[moved].code,
+  );
+  const { error: refusal = "" } = await sendOnce({
+    type: "mark-variations",
+    item: moved,
+    variations: await keysOf(moved),
+    isApproved: true,
+  });
+  check(
+    "Before the restart, no mark counts for the item that changed",
+    refusal.includes("changed after Storybook started") &&
+      !isMarked(await readState()),
+    refusal,
+  );
+  await canApprove();
+  await allPassed();
+
+  // An editor can save a file without a change just after a mark.
+  await one.click();
+  await stateWith(isMarked);
+  await restartAfter(() => edit("Four"));
+  await settled(perStory);
+  await page.waitForTimeout(1000);
+  check(
+    "A save without a change just after a mark keeps the mark",
+    isMarked(await readState()),
   );
   await page.goto(`${origin}/review/${moved}/variations?story=plain`);
   await settled(perStory);
@@ -1971,6 +2060,7 @@ try {
     (state) =>
       state.items[docs.id].source !== oldDocs &&
       checkedDocs(state) === perStory,
+    45_000,
   );
   check("Every variation of a docs page is checked again after an edit", true);
 
@@ -1988,7 +2078,7 @@ try {
   await page.waitForTimeout(500);
   const during = await readState();
   await last;
-  await stateWith((state) => checkedDocs(state) === perStory);
+  await stateWith((state) => checkedDocs(state) === perStory, 45_000);
   const early = {
     "the approval still ran": during.approving !== null,
     "no result came during it": checkedDocs(during) === 0,
