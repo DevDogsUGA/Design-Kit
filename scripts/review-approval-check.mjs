@@ -1665,6 +1665,7 @@ try {
     ({ id }) => id === moved,
   );
   const wasAgreed = readFileSync(join(app, chipStory), "utf8");
+  const { run: runOfWithdrawal } = await readRun();
   await dialog.getByRole("button", { name: "Withdraw approval" }).click();
   await dialog.waitFor({ state: "hidden" });
   await button("Withdraw approval").waitFor({ state: "detached" });
@@ -1686,10 +1687,13 @@ try {
     willChange.join(" ").replace(/\s+/g, " "),
   );
 
+  // The withdrawal changed the story file.
+  await laterThan(runOfWithdrawal);
   await page.goto(`${origin}/review/${tagNow}/approve`);
   await button("Withdraw approval").click();
   await dialog.getByRole("listitem").first().waitFor();
   const hearApproval = await deafen();
+  const { run: runOfTag } = await readRun();
   await send({
     type: "withdraw",
     item: tagNow,
@@ -1700,6 +1704,7 @@ try {
   await dialog.waitFor({ state: "hidden" });
   await hearApproval();
   check("An old withdrawal is refused, and the panel says why", true);
+  await laterThan(runOfTag);
 
   // The reviewer clicks before the page knows that the code changed.
   // A preview hears of the edit within milliseconds and turns the checkbox off,
