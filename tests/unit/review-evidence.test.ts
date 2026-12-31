@@ -891,6 +891,13 @@ describe("an image that Less puts into a sheet (B9)", () => {
       ".button { background: data-uri(@asset); }\n",
       () => write("src/art/new.svg", "<svg/>"),
     ],
+    ...["image-size", "image-width", "image-height"].map(
+      (name): [string, string, () => unknown] => [
+        `an edit, with \`${name}()\` in the sheet (S2)`,
+        `.button { margin: ${name}(@asset); }\n`,
+        () => write(LOGO, "<svg><circle/></svg>"),
+      ],
+    ),
   ])("drops the marks of the item after %s", async (_, sheet, edit) => {
     const book = await openWithLogo(sheet);
     await edit();

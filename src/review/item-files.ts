@@ -121,6 +121,8 @@ const SETTINGS =
   /^(package\.json|(tsconfig|jsconfig)(\..+)?\.json|\.env(\..+)?|\.browserslistrc|\.postcssrc(\..+)?)$/;
 /** What can have a style sheet in Less. */
 const LESS = /\.(less|vue|svelte|astro)$/i;
+/** Less reads the bytes of an image for these. */
+const READS_IMAGE = /(?:data-uri|image-(?:size|width|height))\(/i;
 /** Scripts and documents. A sheet has no use for their bytes. */
 const NOT_INLINED = /\.([cm]?[jt]sx?|vue|svelte|astro|mdx?|txt|html?)$/i;
 /** Files that no build of the app can lead an import to. */
@@ -311,12 +313,12 @@ export function createItemFiles({
     asksText(unfollowed, file, (text) => hasUnfollowedImports(text, file));
 
   /**
-   * True when the file has a sheet with `data-uri()`. Less puts the bytes of a
+   * True when the file has a sheet with one of `READS_IMAGE`. Less puts the bytes of a
    * file into the styles then, and names that file to nobody.
    */
   const inlinesFiles = (file: string): boolean =>
     LESS.test(file) &&
-    asksText(inlining, file, (text) => text.includes("data-uri("));
+    asksText(inlining, file, (text) => READS_IMAGE.test(text));
 
   /** Asks again only when the file has changed. */
   function asksText(
@@ -451,7 +453,7 @@ export function createItemFiles({
     const loaded = readLoaded(items, sources, shown, from.given);
     const shared = await splitByValue(shown.shared);
     /**
-     * What `data-uri()` can read. Nobody knows which of them it is. Most apps have
+     * What `READS_IMAGE` can read. Nobody knows which of them it is. Most apps have
      * no such sheet, and then nobody asks for this.
      */
     let inlined: { files: string[]; names: string } | null = null;
