@@ -736,7 +736,9 @@ export function createItemFiles({
     // Vite can ask for a draft again after an approval has moved it. The items
     // that used it have another list now, and the others never had it.
     const gone = new Set<string>();
-    for (const file of given) if (!statOf(file)) gone.add(file);
+    // The files that the reader still names are there, or the reader is behind.
+    for (const file of given)
+      if (!known.has(file) && !statOf(file)) gone.add(file);
     for (const file of gone) known.add(file);
     for (const file of known) given.add(file);
     const files = new Map<string, string[]>();
