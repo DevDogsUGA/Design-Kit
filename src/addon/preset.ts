@@ -4,16 +4,9 @@
  * of Storybook, and Storybook loads it only in Node. In any other Storybook, and
  * in story tests, it does nothing.
  */
-import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { InlineConfig } from "vite";
@@ -31,7 +24,6 @@ import {
   BUNDLE_ORIGIN_VARIABLE,
   isPageOrigin,
   OWN_ORIGIN,
-  REVIEW_CACHE,
   REVIEW_FORCE_PACKAGES,
   REVIEW_ORIGIN_VARIABLE,
   REVIEW_PROPS_PATH,
@@ -39,14 +31,8 @@ import {
   REVIEW_TOKEN_VARIABLE,
 } from "../storybook/review-settings";
 import { createEdits } from "./edits";
-import { createInstalledPackages } from "./installed";
 import { createLoadedFiles, type LoadedFiles } from "./loaded";
-import {
-  type Alias,
-  createPreviewFiles,
-  isOwnFile,
-  readText,
-} from "./preview-files";
+import { type Alias, createPreviewFiles, isOwnFile } from "./preview-files";
 import { listExtensions } from "../review/takeover";
 
 const LOOPBACK = /^http:\/\/(127\.0\.0\.1|localhost):\d+$/;
@@ -123,7 +109,6 @@ interface Adapter {
 
 let channel: Channel | null = null;
 let extensions = listExtensions();
-let prepare: ReturnType<typeof preparePackages> | null = null;
 let currentEdits: ReturnType<typeof createEdits> | null = null;
 
 export function experimental_serverChannel(own: Channel): Channel {
@@ -131,43 +116,13 @@ export function experimental_serverChannel(own: Channel): Channel {
   return own;
 }
 
-/** Asks Vite to prepare packages again when this review needs a new copy. */
+/** The review server knows whether an installed package has changed. */
 export function viteFinal(config: InlineConfig): InlineConfig {
   if (readUse().kind !== "review") return config;
   extensions = listExtensions(config.resolve?.extensions);
-  return prepare?.force ? { ...config, forceOptimizeDeps: true } : config;
-}
-
-function preparePackages(root: string) {
-  const installed = createInstalledPackages({ root });
-  const file = join(root, REVIEW_CACHE, "package-stamps");
-  const fingerprint = installed.fingerprint();
-  const force =
-    process.env[REVIEW_FORCE_PACKAGES] === "1" ||
-    readText(file) !== fingerprint;
-  let saved = !force;
-  return {
-    force,
-    ready() {
-      if (
-        saved ||
-        installed.look().kind !== "same" ||
-        installed.fingerprint() !== fingerprint
-      )
-        return;
-      saved = true;
-      try {
-        mkdirSync(dirname(file), { recursive: true });
-        const temp = `${file}.${randomUUID()}`;
-        writeFileSync(temp, fingerprint);
-        renameSync(temp, file);
-      } catch {
-        console.warn(
-          "Design-Kit could not save the stamps of the installed packages.",
-        );
-      }
-    },
-  };
+  return process.env[REVIEW_FORCE_PACKAGES] === "1"
+    ? { ...config, forceOptimizeDeps: true }
+    : config;
 }
 
 /** Storybook serves this folder, and copies it into a build. */
@@ -218,9 +173,6 @@ export function experimental_devServer(
   const closing = new AbortController();
   app.server?.once("close", () => closing.abort());
   closing.signal.addEventListener("abort", stopWithReview());
-  const root = process.cwd();
-  const packages = preparePackages(root);
-  prepare = packages;
   currentEdits = null;
   const following = followEdits(options, closing.signal);
   let found: Awaited<typeof following> | null = null;
@@ -265,10 +217,7 @@ export function experimental_devServer(
     if (pathname === EDITS_PATH) {
       const since = Number(searchParams.get("since"));
       void following.then(
-        ({ edits }) => {
-          packages.ready();
-          sendJson(response, 200, { edits: edits.since(since) });
-        },
+        ({ edits }) => sendJson(response, 200, { edits: edits.since(since) }),
         (error: unknown) =>
           sendJson(response, 500, {
             error: error instanceof Error ? error.message : String(error),

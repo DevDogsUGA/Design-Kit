@@ -4,7 +4,6 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -32,6 +31,7 @@ import {
 import {
   isPageOrigin,
   REVIEW_ADDON,
+  REVIEW_FORCE_PACKAGES,
   REVIEW_PROCESS_VARIABLE,
   REVIEW_PROPS_PATH,
   REVIEW_TOKEN_HEADER,
@@ -462,77 +462,19 @@ export function changeDetectionAdapter() {
     }
   });
 
-  it("forces preparation on the first run and leaves the shared optimizer cache alone on the next run", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-force-")));
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
-    const packageFile = join(root, "node_modules/dep/package.json");
-    const cacheDir = join(root, "shared");
-    const builder = join(root, "builder.mjs");
-    try {
-      mkdirSync(dirname(packageFile), { recursive: true });
-      mkdirSync(join(cacheDir, "deps"), { recursive: true });
-      writeFileSync(
-        join(cacheDir, "deps/_metadata.json"),
-        "ordinary Storybook",
+  it("lets Vite prepare the packages again only when the review server says so", async () => {
+    const begin = () =>
+      resolveConfig(
+        { ...viteFinal({ plugins: [] }), configFile: false, optimizeDeps: {} },
+        "serve",
       );
-      writeFileSync(
-        join(root, "package.json"),
-        '{"dependencies":{"dep":"1.0.0"}}',
-      );
-      writeFileSync(packageFile, '{"version":"1.0.0"}');
-      writeFileSync(
-        builder,
-        `export const changeDetectionAdapter = () => ({
-        getResolveConfig: async () => ({ projectRoot: ${JSON.stringify(root)}, alias: [] }),
-        onFileChange() {},
-      });`,
-      );
-      vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
-      const begin = async () => {
-        let ready: Promise<string> | undefined;
-        experimental_devServer(
-          {
-            server: openServer(),
-            use: (handler) => {
-              ready = new Promise<string>((end) =>
-                handler(
-                  requestOf(EDITS_PATH),
-                  { statusCode: 0, setHeader() {}, end },
-                  () => end(""),
-                ),
-              );
-            },
-          },
-          { presets: { apply: async () => ({ builder }) } },
-        );
-        const config = viteFinal({ root, plugins: [] });
-        const resolved = await resolveConfig(
-          { ...config, configFile: false, cacheDir, optimizeDeps: {} },
-          "serve",
-        );
-        expect(JSON.parse((await ready) ?? "")).toEqual({ edits: [] });
-        return resolved;
-      };
-      const first = await begin();
-      expect(first.optimizeDeps.force).toBe(true);
-      expect(
-        first.plugins.some(({ name }) => name === "design-kit-read-settings"),
-      ).toBe(false);
-      await previewHead("");
-      const next = await begin();
-      expect(next.optimizeDeps.force).toBe(false);
-      expect(readFileSync(join(cacheDir, "deps/_metadata.json"), "utf8")).toBe(
-        "ordinary Storybook",
-      );
-      writeFileSync(packageFile, '{"version":"2.0.0"}');
-      const changed = await begin();
-      expect(changed.optimizeDeps.force).toBe(true);
-      await previewHead("");
-    } finally {
-      await previewHead("");
-      cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
-    }
+    vi.stubEnv(REVIEW_FORCE_PACKAGES, "1");
+    // Another Storybook of the app never forces it.
+    expect((await begin()).optimizeDeps.force).toBeFalsy();
+    vi.stubEnv("DESIGN_KIT_REVIEW_ORIGIN", REVIEW);
+    expect((await begin()).optimizeDeps.force).toBe(true);
+    vi.stubEnv(REVIEW_FORCE_PACKAGES, "0");
+    expect((await begin()).optimizeDeps.force).toBe(false);
   });
   it("leaves a package change to the review server", async () => {
     const appDir = realpathSync(mkdtempSync(join(tmpdir(), "design-kit-dep-")));

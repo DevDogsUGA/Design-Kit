@@ -59,9 +59,18 @@ export interface Look {
   again: (changes: readonly FileChange[]) => Promise<ChangedFile | null>;
 }
 
+/** The files right before a start of Storybook. */
+export interface StartFiles {
+  /** The repository, or the app without one. */
+  root: string;
+  /** By absolute path, for each file that Git does not ignore, and more. */
+  stamps: ReadonlyMap<string, string>;
+  packages: PackageFiles;
+}
+
 export interface ItemFiles {
   /** Remembers every file. It has to end before Storybook starts. */
-  takeSnapshot: () => Promise<void>;
+  takeSnapshot: () => Promise<StartFiles>;
   /** The process starts now. */
   start: () => void;
   /** Replaces the report of before. */
@@ -700,6 +709,7 @@ export function createItemFiles({
         firstShared: null,
         noted: new Map(),
       };
+      return { root, stamps, packages: next };
     },
     start() {
       if (snapshot) snapshot.startedAt = Date.now();

@@ -128,3 +128,12 @@ describe("canTakeOver", () => {
     },
   );
 });
+
+it("counts extensions that the last viteFinal may have added", () => {
+  const exts = listExtensions([".jsx"]);
+  expect(canTakeOver("src/card.web.tsx", "src/card.tsx", exts)).toBe(true);
+  for (const middle of ["stories", "test", "spec", "d"])
+    expect(canTakeOver(`src/card.${middle}.tsx`, "src/card.tsx", exts)).toBe(
+      false,
+    );
+});

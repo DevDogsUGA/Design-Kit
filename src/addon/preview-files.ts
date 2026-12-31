@@ -6,7 +6,6 @@ import {
   isAbsolute,
   join,
   posix,
-  relative,
   resolve,
   win32,
 } from "node:path";
@@ -389,6 +388,3 @@ function readManifest(file: string): Record<string, unknown> {
   }
   return {};
 }
-
-export const fromRoot = (root: string, file: string): string =>
-  toPosixPath(relative(root, file));

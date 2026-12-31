@@ -11,11 +11,10 @@ export const REVIEW_PROCESS_VARIABLE = "DESIGN_KIT_REVIEW_PROCESS";
 /** Per-process token echoed by the addon so `design-kit review` verifies its child. */
 export const REVIEW_TOKEN_VARIABLE = "DESIGN_KIT_REVIEW_TOKEN";
 export const REVIEW_TOKEN_HEADER = "x-design-kit-token";
+/** "1" makes Vite prepare the installed packages again. */
 export const REVIEW_FORCE_PACKAGES = "DESIGN_KIT_REVIEW_FORCE_PACKAGES";
+/** From the folder of the app. Only the Storybook of the studio uses it. */
 export const REVIEW_CACHE = "node_modules/.cache/design-kit-review";
-
-export type RestartCause =
-  { kind: "package" } | { kind: "file"; file: string | null };
 
 /**
  * `design-kit bundle` sets this variable when it builds Storybook. It holds the

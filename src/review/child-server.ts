@@ -10,8 +10,6 @@ export interface ChildServer {
   origin: string;
   /** Resolves with the last lines of output when the server stops by itself. */
   exited: Promise<string>;
-  /** Resolves with the last lines of output when the server asks for a restart. */
-  asked: Promise<string>;
   stop: () => Promise<void>;
 }
 
@@ -25,7 +23,6 @@ export async function startChildServer({
   path,
   signal,
   check = (response) => response.ok,
-  asksIn = () => false,
   fail,
 }: {
   /** For the messages. */
@@ -44,10 +41,8 @@ export async function startChildServer({
     output: () => string,
     signal: AbortSignal,
   ) => boolean | Promise<boolean>;
-  /** True when the output asks for a restart. The server itself goes on. */
-  asksIn?: (output: string) => boolean;
   /** Makes the error of a server that did not start. */
-  fail: (message: string, reason: "failed" | "asked") => Error;
+  fail: (message: string) => Error;
 }): Promise<ChildServer> {
   const child = spawn(process.execPath, args, {
     cwd,
@@ -58,15 +53,9 @@ export async function startChildServer({
     windowsHide: true,
   });
   let output = "";
-  let hasAsked = false;
-  let tellAsked: (text: string) => void;
-  const asked = new Promise<string>((resolve) => (tellAsked = resolve));
   for (const stream of [child.stdout, child.stderr])
     stream.on("data", (chunk: Buffer) => {
       output = (output + chunk.toString()).slice(-20_000);
-      if (hasAsked || !asksIn(output)) return;
-      hasAsked = true;
-      tellAsked(lastLines());
     });
   const lastLines = () =>
     output.trim().split("\n").slice(-OUTPUT_LINES).join("\n");
@@ -92,12 +81,10 @@ export async function startChildServer({
   const waitSignal = AbortSignal.any([signal, childExited.signal]);
   try {
     while (!signal.aborted) {
-      if (done) throw fail(`${name} did not start.\n${await exited}`, "failed");
-      if (hasAsked) throw fail(await asked, "asked");
+      if (done) throw fail(`${name} did not start.\n${await exited}`);
       if (Date.now() > deadline)
         throw fail(
           `${name} did not answer in ${START_TIMEOUT_MS / 1000} seconds.\n${lastLines()}`,
-          "failed",
         );
       const attempt = AbortSignal.any([
         waitSignal,
@@ -105,17 +92,15 @@ export async function startChildServer({
       ]);
       const answered = await Promise.race([
         exited.then(() => false),
-        asked.then(() => false),
         fetch(origin + path, { signal: attempt })
           .then((response) => check(response, () => output, attempt))
           .catch(() => false),
       ]);
-      if (answered && !waitSignal.aborted)
-        return { origin, exited, asked, stop };
-      if (!done && !hasAsked)
+      if (answered && !waitSignal.aborted) return { origin, exited, stop };
+      if (!done)
         await sleep(200, undefined, { signal: waitSignal }).catch(() => {});
     }
-    throw fail(`${name} was stopped while it started.`, "failed");
+    throw fail(`${name} was stopped while it started.`);
   } catch (error) {
     await stop();
     throw error;

@@ -1,7 +1,11 @@
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import spawn from "cross-spawn";
-import type { CommandResult, SharedCliOptions } from "../core/cli-types";
+import type {
+  CommandResult,
+  Diagnostic,
+  SharedCliOptions,
+} from "../core/cli-types";
 import { isInteractive } from "../core/notifier";
 import { packageRoot } from "../core/package-root";
 import { readAppName } from "../core/paths";
@@ -14,12 +18,9 @@ import {
   startReviewServer,
 } from "../review/server";
 import {
-  createRestartGuard,
   findStorybook,
-  restartDetailsIn,
-  restartReasonIn,
-  restartStateOf,
   type RunningStorybook,
+  START_WAITS_MS,
   startStorybook,
   StorybookError,
 } from "../review/storybook";
@@ -126,7 +127,6 @@ export async function runReview(
   const stop = () => stopping.abort();
   for (const name of STOP_SIGNALS) process.on(name, stop);
   let storybook: RunningStorybook | null = null;
-  let hasStartedStorybook = false;
   let removeStudioFile = async () => {};
   let webhook: Webhook | null = null;
   try {
@@ -146,90 +146,56 @@ export async function runReview(
       });
     else await forgetWebhook(options.cwd);
     console.error("Starting Storybook. The first start can take a minute.");
-    const restarts = createRestartGuard();
-    /** The addon asked for it. Only this command ends Storybook for a restart. */
-    async function restart(
-      output: string,
-      stopOld: () => Promise<void> = async () => {},
-    ): Promise<boolean> {
-      const reason = restartReasonIn(output);
-      const { cause, state } = restartDetailsIn(output);
-      const loopError = restarts.record(
-        reason,
-        state ?? restartStateOf(options.cwd, reason),
-      );
-      if (loopError !== null) throw new StorybookError(loopError, "loop");
-      // The server has to know it first, so a question waits for the next start.
-      server.restartStorybook();
-      console.error(
-        reason
-          ? `Storybook starts again. ${reason}`
-          : "Storybook starts again, because a new file takes the place of one that a preview has loaded.",
-      );
-      await stopOld();
-      const delay = restarts.delayMs();
-      if (delay > 0)
-        await sleep(delay, undefined, { signal: stopping.signal }).catch(
-          () => {},
-        );
-      return cause.kind === "package";
-    }
-    const start = async (port?: number, forcePackages = false) => {
-      while (!stopping.signal.aborted) {
-        await server.beforeStart();
-        restarts.started();
-        try {
-          const next = await startStorybook({
-            ...{ appDir: options.cwd, program, studioOrigin: server.origin },
-            ...(port !== undefined && { port }),
-            forcePackages,
-            signal: stopping.signal,
-          });
-          restarts.started();
-          return next;
-        } catch (error) {
-          if (
-            stopping.signal.aborted ||
-            !(error instanceof StorybookError) ||
-            error.reason !== "asked"
-          )
-            throw error;
-          forcePackages = (await restart(error.message)) || forcePackages;
-        }
+    const start = async (port?: number): Promise<Start> => {
+      const { forcePackages } = await server.beforeStart();
+      let next: RunningStorybook;
+      try {
+        next = await startStorybook({
+          ...{ appDir: options.cwd, program, studioOrigin: server.origin },
+          ...{ forcePackages, signal: stopping.signal },
+          ...(port !== undefined && { port }),
+        });
+      } catch (error) {
+        if (stopping.signal.aborted || !(error instanceof StorybookError))
+          throw error;
+        const id = port === undefined ? "failed" : "stopped";
+        return {
+          kind: "failed",
+          problem: errorDiagnostic(`review.storybook-${id}`, error.message),
+        };
       }
-      throw stopping.signal.reason;
+      const problem = await findAddonProblem(next, stopping.signal);
+      if (problem === null) {
+        server.setStorybook(next.origin);
+        return { kind: "ready", storybook: next };
+      }
+      await next.stop();
+      return { kind: "failed", problem };
     };
-    /** Null when the previews work. */
-    const refuseBroken = async (
-      running: RunningStorybook,
-    ): Promise<CommandResult | null> => {
-      const addon = await checkReviewAddon(running, stopping.signal);
-      if (addon.kind === "ready") return null;
-      if (stopping.signal.aborted) return result;
-      if (addon.kind === "failed")
-        return refuse(
-          result,
-          3,
-          errorDiagnostic("review.storybook-stopped", addon.message),
+    /** An edit can break Storybook for a moment, so this tries more than once. */
+    const startAgain = async (port: number): Promise<Start> => {
+      for (const wait of START_WAITS_MS) {
+        const next = await start(port);
+        if (next.kind === "ready" || stopping.signal.aborted) return next;
+        console.error(
+          `${next.problem.message}\nThe next try is in ${wait / 1000} seconds.`,
         );
-      return refuse(result, 3, {
-        ...errorDiagnostic(
-          "review.addon-missing",
-          "The previews of the studio do not work, because the Storybook of this app does not load the addon of Design-Kit.",
-        ),
-        fix: `Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
-      });
+        await sleep(wait, undefined, { signal: stopping.signal });
+      }
+      const next = await start(port);
+      if (next.kind === "ready") return next;
+      const message = `Storybook did not become ready ${START_WAITS_MS.length + 1} times in a row. ${next.problem.message}`;
+      return { kind: "failed", problem: { ...next.problem, message } };
     };
-    storybook = await start();
-    const broken = await refuseBroken(storybook);
-    if (broken) return broken;
-    server.setStorybook(storybook.origin);
-    hasStartedStorybook = true;
+    const first = await start();
+    if (stopping.signal.aborted && first.kind === "failed") return result;
+    if (first.kind === "failed") return refuse(result, 3, first.problem);
+    storybook = first.storybook;
     console.error(`\nReview studio: ${server.url}\nPress Ctrl+C to stop it.\n`);
     if (options.open && isInteractive(options)) openBrowser(server.url);
 
     type End =
-      | { kind: "asked" | "exited"; output: string }
+      | { kind: "exited"; output: string }
       | { kind: "stale"; change: ChangedFile }
       | { kind: "stopped" };
     const stopped = new Promise<End>((resolve) => {
@@ -243,7 +209,6 @@ export async function runReview(
         new Promise<End>((resolve) => {
           requestRestart = (change) => resolve({ kind: "stale", change });
         }),
-        old.asked.then((output) => ({ kind: "asked", output })),
         old.exited.then((output) => ({ kind: "exited", output })),
         stopped,
       ]);
@@ -260,35 +225,22 @@ export async function runReview(
           ),
         );
       }
-      let forcePackages = false;
-      if (end.kind === "stale") {
-        console.error(
-          `Storybook starts again, because ${end.change.file} changed.`,
-        );
-        await old.stop();
-      } else if (end.kind === "asked")
-        forcePackages = await restart(end.output, old.stop);
+      console.error(
+        `Storybook starts again, because ${end.change.file} changed.`,
+      );
+      await old.stop();
       storybook = null;
-      if (stopping.signal.aborted) return result;
-      storybook = await start(Number(new URL(old.origin).port), forcePackages);
-      const brokenNow = await refuseBroken(storybook);
-      if (brokenNow) return brokenNow;
-      server.setStorybook(storybook.origin);
+      const next = await startAgain(Number(new URL(old.origin).port));
+      if (next.kind === "failed")
+        return stopping.signal.aborted
+          ? result
+          : refuse(result, 3, next.problem);
+      storybook = next.storybook;
       console.error("Storybook runs again.");
     }
   } catch (error) {
     if (stopping.signal.aborted) return result;
-    if (!(error instanceof StorybookError)) throw error;
-    return refuse(
-      result,
-      3,
-      errorDiagnostic(
-        hasStartedStorybook || error.reason === "loop"
-          ? "review.storybook-stopped"
-          : "review.storybook-failed",
-        error.message,
-      ),
-    );
+    throw error;
   } finally {
     await Promise.all([
       storybook?.stop(),
@@ -300,19 +252,32 @@ export async function runReview(
   }
 }
 
-type AddonCheck =
-  { kind: "ready" } | { kind: "missing" } | { kind: "failed"; message: string };
+type Start =
+  | { kind: "ready"; storybook: RunningStorybook }
+  | { kind: "failed"; problem: Diagnostic };
 
 /** Without the addon, no preview would answer the studio. */
-async function checkReviewAddon(
+async function findAddonProblem(
   storybook: RunningStorybook,
   signal: AbortSignal,
-): Promise<AddonCheck> {
+): Promise<Diagnostic | null> {
   const exited = new AbortController();
   const exitMessage = storybook.exited.then((output) => {
     exited.abort();
     return output;
   });
+  const failed = (message: string) =>
+    errorDiagnostic("review.storybook-stopped", message);
+  const missing = async (): Promise<Diagnostic> =>
+    exited.signal.aborted
+      ? failed(`Storybook stopped.\n${await exitMessage}`)
+      : {
+          ...errorDiagnostic(
+            "review.addon-missing",
+            "The previews of the studio do not work, because the Storybook of this app does not load the addon of Design-Kit.",
+          ),
+          fix: `Add "${REVIEW_ADDON}" to addons in .storybook/main.ts.`,
+        };
   const probeSignal = AbortSignal.any([
     signal,
     exited.signal,
@@ -323,44 +288,27 @@ async function checkReviewAddon(
       signal: probeSignal,
     });
     const body: unknown = await response.json().catch(() => null);
-    if (
-      response.ok &&
-      typeof body === "object" &&
-      body !== null &&
-      "edits" in body
-    ) {
+    if (typeof body !== "object" || body === null) return await missing();
+    if (response.ok && "edits" in body) {
       const preview = await fetch(`${storybook.origin}/iframe.html`, {
         signal: probeSignal,
       });
-      if (preview.ok && (await preview.text()).includes(` ${PAGE_ATTRIBUTE}="`))
-        return { kind: "ready" };
-      return {
-        kind: "failed",
-        message:
-          "The Storybook preview has no Design-Kit script. If .storybook/main.ts defines previewHead, include the head argument in what it returns.",
-      };
+      return preview.ok &&
+        (await preview.text()).includes(` ${PAGE_ATTRIBUTE}="`)
+        ? null
+        : failed(
+            "The Storybook preview has no Design-Kit script. If .storybook/main.ts defines previewHead, include the head argument in what it returns.",
+          );
     }
     if (
       response.status === 500 &&
-      typeof body === "object" &&
-      body !== null &&
       "error" in body &&
       typeof body.error === "string"
     )
-      return { kind: "failed", message: body.error };
-    if (exited.signal.aborted)
-      return {
-        kind: "failed",
-        message: `Storybook stopped.\n${await exitMessage}`,
-      };
-    return { kind: "missing" };
+      return failed(body.error);
+    return await missing();
   } catch {
-    if (exited.signal.aborted)
-      return {
-        kind: "failed",
-        message: `Storybook stopped.\n${await exitMessage}`,
-      };
-    return { kind: "missing" };
+    return missing();
   }
 }
 
