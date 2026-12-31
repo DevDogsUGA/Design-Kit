@@ -403,8 +403,6 @@ export function createItemFiles({
         from.firstShared = shared.values;
         keep(from, "shared", changeOfValues(from, shared.values));
       }
-      const folders =
-        packages === null ? [] : changedFolders(from.packages, packages);
       const change = newest([
         ...[...new Set([...from.settings, ...settings])].map(
           (file) => isNew(from.settings, file) ?? changeAt(file),
@@ -415,11 +413,17 @@ export function createItemFiles({
         ...shared.bytes.map((file) => changeAt(file)),
         compareValues(from, from.firstShared, shared.values),
         takenOver(Object.keys(shown.shared).map(pathOf)),
-        ...folders
-          .slice(0, 1)
-          .map((folder) => ({ file: keyOf(folder), at: packagesChangedAt })),
+        ...changedPackages(from, packages),
       ]);
       return keep(from, "shared", change);
+    }
+
+    /** The first folder of an installed package that is not as in the snapshot. */
+    function changedPackages(from: Snapshot, now: PackageFiles | null) {
+      const folders = now === null ? [] : changedFolders(from.packages, now);
+      return folders
+        .slice(0, 1)
+        .map((folder) => ({ file: keyOf(folder), at: packagesChangedAt }));
     }
 
     /** The walk or the list says more than the time of a file that moved here. */
@@ -520,6 +524,7 @@ export function createItemFiles({
       const stamps = new Map(
         [...all, ...values].map((file) => [file, stampOf(file)]),
       );
+      // Another click can replace both while this waits.
       const [packagesThen, knownThen] = [packages, known];
       const lists = await Promise.all([
         describeFiles(mine),
@@ -533,11 +538,18 @@ export function createItemFiles({
           files.filter((file) => stampOf(file) !== stamps.get(file)).map(nowAt),
         );
       return {
-        // The files can change while this reads them.
-        change: newest([changedForItem(id, true), compare(all)]),
+        // The files can change after `read` has looked at them, and while this
+        // reads them. So each one has to be as in the snapshot after its hash.
+        change: newest([
+          changedForItem(id, true),
+          ...all.map((file) => changeOf(from, file)),
+          ...changedPackages(from, packagesThen),
+        ]),
         lists: [
           ...lists,
-          ...(packages === null ? [] : [{ [PACKAGES_PATH]: packages.hash }]),
+          ...(packagesThen === null
+            ? []
+            : [{ [PACKAGES_PATH]: packagesThen.hash }]),
         ].filter((list) => Object.keys(list).length > 0),
         async again(changes) {
           const written = new Set(

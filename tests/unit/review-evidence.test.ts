@@ -65,6 +65,8 @@ let report: PreviewReport;
 let beforeMove: () => unknown;
 /** Runs once, while ESLint checks the moved files. */
 let duringChecks: () => unknown;
+/** Runs once, right after the server has looked at the files. */
+let afterRead: () => unknown;
 
 const at = (path: string) => join(app, path);
 function write(path: string, text: string | object): void {
@@ -155,7 +157,16 @@ function open({ isFollowing = true } = {}): ReviewBook {
     ...{ appDir: app, config, readIndex, files },
     ...(isFollowing && {
       previews: {
-        files: followed,
+        files: {
+          ...followed,
+          async read(...given) {
+            const lists = await followed.read(...given);
+            const change = afterRead;
+            afterRead = () => {};
+            await change();
+            return lists;
+          },
+        },
         refresh: () => {
           followed.report(report);
           return Promise.resolve(true);
@@ -231,7 +242,7 @@ beforeEach(async () => {
   app = join(root, "apps/web");
   stories = [];
   books = [];
-  beforeMove = duringChecks = () => {};
+  beforeMove = duringChecks = afterRead = () => {};
   write("../../.gitignore", "node_modules\ndist\ngenerated\n.design-kit\n");
   write("../../package.json", { workspaces: ["apps/*", "packages/*"] });
   write("design-kit.json", config);
@@ -388,6 +399,38 @@ describe("a mark and a check after an edit", () => {
     await finish(book, "ui-button");
     expect(await has(book, "ui-button")).toEqual(BOTH);
   });
+
+  it.each([
+    ["a sheet of the theme", "src/tokens.css", "src/tokens.css"],
+    ["the config of TypeScript", "tsconfig.json", "tsconfig.json"],
+    ["a public file", "public/logo.svg", "public/logo.svg"],
+    ["the manifest", "package.json", "package.json"],
+    [
+      "an installed package",
+      "node_modules/react/index.js",
+      "node_modules/react",
+    ],
+  ])(
+    "does not count when %s changes between the look and the save (F1)",
+    async (_, path, name) => {
+      const book = await openStarted();
+      const mark = withSeen<StudioAction>(
+        await markOf(book, "ui-button"),
+        await book.readState(),
+      );
+      afterRead = async () => {
+        append(path);
+        // Another click walks the packages at this moment.
+        await itemFiles.look();
+      };
+      const refused = await book.act(mark, reviewer);
+      expect(refused).toMatchObject({ ok: false, isStale: true });
+      expect(!refused.ok && refused.error).toContain(`${name} changed`);
+      expect(await has(book, "ui-button")).toEqual(NONE);
+      await start();
+      expect(await has(book, "ui-button")).toEqual(NONE);
+    },
+  );
 
   it("refuses a check too, and takes one back at any time", async () => {
     const book = await openStarted();
