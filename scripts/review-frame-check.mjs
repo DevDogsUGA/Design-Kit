@@ -338,15 +338,9 @@ try {
     page.evaluate(
       () => window.messages.filter(({ type }) => type === "updated").length,
     );
-  // A page says it once, because the studio then opens a new one.
-  const openNeighbor = async () => {
-    const opened = await open(studio.origin, linked.url, "spike-other--word");
-    await opened.frame.getByText(/Neighbor|Next door/).waitFor();
-    await sleep(1000);
-    return opened;
-  };
-  let neighbor = await openNeighbor();
-  await sleep(1500);
+  const neighbor = await open(studio.origin, linked.url, "spike-other--word");
+  await neighbor.frame.getByText("Neighbor").waitFor();
+  await sleep(2500);
   const own = await updates(row);
   const counts = [];
   for (const [name, text] of [
@@ -360,13 +354,11 @@ try {
     writeFileSync(neighborPath(name), text);
     await sleep(1500);
     counts.push(await updates(neighbor));
-    await neighbor.page.close();
-    neighbor = await openNeighbor();
   }
   check(
     "An edit is reported to the pages that have loaded the file",
-    own === 1 && counts.join() === "1,1,1" && (await updates(row)) === own,
-    `${own} for its own, ${counts.join()} for the neighbor`,
+    own === 2 && counts.join() === "1,2,3" && (await updates(row)) === own,
+    `${own} for its own two, ${counts.join()} for the neighbor`,
   );
 
   // The review server asks for this list.

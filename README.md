@@ -177,7 +177,7 @@ An edit shows in the previews at once. A check, a mark or an approval of an item
 
 An edit to another component does nothing to the item. After an edit to one of these files, Storybook starts again when someone needs a result for the item. That is when the item is on the screen, or when you mark or approve it. The studio first waits until these files did not change for one second. When a file changes again during each start, this wait grows to 30 seconds. While it waits, the studio names the file that changed last. It never starts Storybook again while an approval runs.
 
-A restart keeps your comments, decisions and unsaved note, and the marks whose files are still the same. After a change to an installed package, or to a workspace package that Vite has prepared, Vite prepares its packages again. After an edit, the review ends only when Storybook fails to start four times in a row.
+A restart keeps your comments, decisions and unsaved note, and the marks whose files are still the same. After a change to an installed package, or to a workspace package that Vite has prepared, Vite prepares its packages again. An edit ends the review only when Storybook then fails to start four times in a row. When Storybook stops by itself, the review ends too.
 
 The studio cannot see these cases:
 

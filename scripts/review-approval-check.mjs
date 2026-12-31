@@ -811,6 +811,7 @@ try {
     });
     return answer.json();
   };
+  const early = [];
   /** As a person does, it tries again after Storybook has started again. */
   const send = async (action) => {
     const end = Date.now() + 60_000;
@@ -819,6 +820,7 @@ try {
       if (answer.ok) return;
       const isEarly = answer.isStale || answer.isFromOldPreview;
       if (!isEarly || Date.now() > end) throw new Error(answer.error);
+      early.push(`${action.type} ${action.item ?? tag.id}`);
       await sleep(500);
     }
   };
@@ -2179,6 +2181,10 @@ try {
     !(await problem.isVisible()),
   );
 
+  // A long list here means that an item was stale and should not have been.
+  console.log(
+    `      ${early.length} tries before a restart: ${[...new Set(early)].join(", ")}`,
+  );
   const words = await page.locator("body").innerText();
   check("The interface says only Approve", !/promot/i.test(words));
   check(

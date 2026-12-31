@@ -534,14 +534,8 @@ export function changeDetectionAdapter() {
       const nothing = { files: [], events: [] };
       expect(await read(PREVIEW_FILES_PATH)).toMatchObject(nothing);
       install("2.0.0");
-      const asked = () =>
-        log.mock.calls
-          .flat()
-          .filter((line) =>
-            /^Design-Kit restart: .*"kind":"package"/.test(line),
-          );
       await new Promise((done) => setTimeout(done, 3500));
-      expect(asked()).toHaveLength(0);
+      expect(log).not.toHaveBeenCalled();
       // Only the review server ends Storybook, and it knows what counts.
       expect(exit).not.toHaveBeenCalled();
       expect(await read(PREVIEW_FILES_PATH)).toMatchObject(nothing);

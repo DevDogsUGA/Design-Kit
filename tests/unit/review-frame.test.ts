@@ -211,6 +211,23 @@ describe("watchEdits", () => {
     }
   });
 
+  it("reports every edit of its files, because the studio can miss one", () => {
+    const names = ["card", "badge"].map((name) => `/src/${name}.tsx`);
+    const env = runWatchEdits({
+      entries: names.map((name) => ({
+        ...{ name: `http://127.0.0.1:6006${name}`, startTime: 20 },
+      })),
+    });
+    try {
+      env.emitEdit({ page: 1, urls: [names[0]] });
+      env.emitEdit({ page: 2, urls: [names[1]] });
+      env.emitEdit({ page: 3, urls: [names[0]] });
+      expect(env.posted.filter(isUpdated)).toHaveLength(3);
+    } finally {
+      env.restore();
+    }
+  });
+
   it("does not report an edit of an unrelated file after an earlier edit of a loaded file", () => {
     const env = runWatchEdits({
       entries: [{ name: "http://127.0.0.1:6006/src/card.tsx", startTime: 20 }],
