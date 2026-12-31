@@ -170,15 +170,15 @@ In the studio's previews, a link to another page does nothing, and the Agentatio
 An edit shows in the previews at once. A check, a mark or an approval of an item counts only when Storybook started after the last change to the files behind that item. These files are:
 
 - the item's own files, each other file that its preview has loaded, and each style sheet that Vite compiled into its styles
-- the style sheets of the theme, each file in `.storybook/` except the `manager` and `.lock` files, and what those files import
+- the style sheets of the theme, each file in `.storybook/` except the `manager`, `.lock` and `.tsbuildinfo` files and the caches, and what those files import
 - settings and manifests, such as `package.json`, `vite.config.ts`, `tsconfig.json` and `.env`, also a new one
-- installed packages, and the public files that were there when Storybook started
-- a new public file that has the address of another one, in an app with several public folders
+- installed packages, and all public files, also a new or a deleted one
+- each file of the repository that is no script and no document, when a style sheet of the item uses `data-uri()` of Less
 - a new or deleted file that changes where one of their imports leads, such as `card.ts` beside `card/index.ts`
 
-An edit to another component does nothing to the item. That also holds when both are behind one index file and the preview has loaded both, as in [What opens an approved item again](#what-opens-an-approved-item-again). When a file of the item has `import.meta.glob` or an `import()` with a computed path, Design-Kit cannot tell them apart, so then the other component counts. After an edit to a file of the list, Storybook starts again when someone needs a result for the item. That is when the item is on the screen, or when you mark or approve it. The studio first waits until these files did not change for one second. When a file changes again during each start, this wait grows to 30 seconds. While it waits, the studio names the file that changed last. It never starts Storybook again while an approval runs.
+An edit to another component does nothing to the item. That also holds when both are behind one index file and the preview has loaded both, as in [What opens an approved item again](#what-opens-an-approved-item-again). Design-Kit asks Vite which file imports which, after every alias, plugin and `import.meta.glob`. The other component counts too when Vite says that a file of the item imports it, when the app uses another builder, and when a file of the item has an `import()` with a computed path, because Vite does not follow all of those. A file that a preview still loads counts for an item until the preview says which story it is for. After an edit to a file of the list, Storybook starts again when someone needs a result for the item. That is when the item is on the screen, or when you mark or approve it. The studio first waits until these files did not change for one second. When a file changes again during each start, this wait grows to 30 seconds. While it waits, the studio names the file that changed last. It never starts Storybook again while an approval runs.
 
-A restart keeps your comments, decisions and unsaved note, and the marks whose files are still the same. After a change to an installed package, or to a workspace package that can be a part of what Vite has prepared, Vite prepares its packages again. An edit ends the review only when Storybook then fails to start four times in a row. When Storybook stops by itself, the review ends too.
+A restart keeps your comments, decisions and unsaved note, and the marks whose files are still the same. Vite prepares its packages again at each start of the studio's Storybook, so no copy of an old package stays. An edit ends the review only when Storybook then fails to start four times in a row. When Storybook stops by itself, the review ends too.
 
 The studio cannot see these cases:
 

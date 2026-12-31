@@ -895,7 +895,7 @@ export function createReviewBook(options: ReviewBookOptions): ReviewBook {
       isJudgment && current.review.item(action.item)
         ? await lookAt(current, action.item, asked.at)
         : null;
-    if (needsPreview && look) {
+    if (isJudgment && needsPreview && look) {
       const refused = refuseStale(current, look);
       if (refused) {
         previews?.requestRestart?.(action.item);

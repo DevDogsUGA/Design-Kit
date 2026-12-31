@@ -7,7 +7,7 @@ import { loadTs, parseSource } from "../core/stories";
 const CAN_HAVE = /\brequire\b|\bimport\s*(\(|\/\*)/;
 /** For Vue, Svelte, Astro and MDX files, where a comment counts too. */
 const IN_OTHER_FILES =
-  /\brequire\.context\b|\b(import|require)\s*\((?!\s*(["'])[^"']*\3\s*\))/;
+  /\brequire\.context\b|\b(import|require)\s*\((?!\s*(["'])[^"']*\2\s*\))/;
 
 /**
  * True for `require.context`, and for an `import()` or a `require()` with a
