@@ -21,6 +21,7 @@ import {
   STORY_SUFFIX,
   type Target,
 } from "./source-files";
+import { stampOf } from "./stamp";
 import { isMainFile } from "./tag-receivers";
 import { createThemeSheetReader } from "./theme-sheets";
 import type { TracedTheme } from "./theme-trace";
@@ -98,6 +99,7 @@ export interface ShownSources {
       /**
        * Absolute paths. The browser loads these scripts too, and the item uses
        * no name from them, because it reaches them only through an index file.
+       * Empty when the item can also load a file that this reader does not find.
        */
       leftOut: string[];
     }
@@ -204,7 +206,12 @@ export function createSourceReader({
     state: string;
     result: Record<string, ItemSources>;
   } | null = null;
-  let lastShown: { state: string; result: ShownSources } | null = null;
+  let lastShown: {
+    state: string;
+    result: ShownSources;
+    /** By path, the stamp of each file that `state` does not cover. */
+    beside: ReadonlyMap<string, string | null>;
+  } | null = null;
 
   return {
     async read(items, beside = []) {
@@ -276,12 +283,18 @@ export function createSourceReader({
         ...starts,
         opened.state,
       ].join("\n");
-      if (lastShown?.state === state) return lastShown.result;
+      if (
+        lastShown?.state === state &&
+        [...lastShown.beside].every(([file, stamp]) => stampOf(file) === stamp)
+      )
+        return lastShown.result;
       let result: ShownSources = { items: {}, shared: {} };
       describeItems(items, entries, opened, {
         forShown: { starts, tell: (found) => (result = found) },
       });
-      lastShown = { state, result };
+      const read = [...opened.files.readBeside()];
+      const beside = new Map(read.map((file) => [file, stampOf(file)]));
+      lastShown = { state, result, beside };
       return result;
     },
   };
@@ -858,6 +871,7 @@ export function createSourceReader({
       const led = reach(first);
       const shared = new Set([...led, ...stylesOfAll(led)]);
       const runningForAll = runningWithAll(first);
+      const isAnyOpen = [...first, ...shared].some(files.canLoadOthers);
       return {
         shared: hashes(shared, [], nothing),
         items: Object.fromEntries(
@@ -865,10 +879,11 @@ export function createSourceReader({
             const entry = entries[index]!;
             const own = reach([entry]);
             const styles = stylesOfAll(own);
-            const leftOut = [
-              ...runningForAll,
-              ...runningWithAll([entry]),
-            ].filter(
+            const isOpen = isAnyOpen || [...own].some(files.canLoadOthers);
+            const running = isOpen
+              ? []
+              : [...runningForAll, ...runningWithAll([entry])];
+            const leftOut = running.filter(
               (file) =>
                 loaderOf(file) === "script" &&
                 !own.has(file) &&

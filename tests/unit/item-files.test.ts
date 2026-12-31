@@ -431,6 +431,67 @@ describe("a file on no list", () => {
     expect(await changed()).toBeNull();
   });
 
+  /** The form as it is when Storybook starts. The page also loads the tooltip. */
+  async function startForm(code: string): Promise<void> {
+    component("form", code);
+    await sleep(PAST_MS);
+    await files.takeSnapshot();
+    files.start();
+    files.report(loads("src/ui/tooltip.tsx", "src/ui/index.ts"));
+    expect(await changed()).toBeNull();
+  }
+  const INDEX = 'import { Button } from ".";';
+  const DIRECT = 'import { Button } from "./button";';
+
+  it.each([
+    ["a glob", 'const all = import.meta.glob("./t*.tsx");'],
+    ["`require.context`", 'const all = require.context("./", true);'],
+    ["a computed path", "const load = (name) => import(`./${name}.tsx`);"],
+    [
+      "an alias whose name comes from another file",
+      'import { Tooltip } from "@parts/tooltip";',
+    ],
+    ["a path to no file", 'import "./gone";'],
+    [
+      "a file that Git ignores, which imports it",
+      'import "../generated/parts";',
+    ],
+  ])(
+    "counts a script behind an index file when the item uses %s (F3)",
+    async (_, use) => {
+      write("src/generated/parts.ts", 'export * from "../ui/tooltip";\n');
+      for (const start of [INDEX, DIRECT]) {
+        await startForm(`${start}\n${use}`);
+        append("src/ui/tooltip.tsx");
+        expect(await changed()).toBe("src/ui/tooltip.tsx");
+      }
+    },
+  );
+
+  it("counts it when a file for all items has a glob (F3)", async () => {
+    write(
+      ".storybook/decorators.ts",
+      'export const all = import.meta.glob("../src/ui/*.tsx");\n',
+    );
+    await startForm(INDEX);
+    append("src/ui/tooltip.tsx");
+    expect(await changed()).toBe("src/ui/tooltip.tsx");
+  });
+
+  it.each([
+    ["a package that is not installed", 'import { x } from "absent/part";'],
+    ["a module of Node", 'import { join } from "path";'],
+    ["a file that Git ignores", 'import { table } from "../generated/table";'],
+    ["a folder", 'const folder = new URL("../lib", import.meta.url);'],
+    ["a type of no file", 'import type { T } from "@parts/types";'],
+    ["a comment about `import.meta.glob`", "// import.meta.glob('./*')"],
+  ])("does nothing for it when the item has %s (F3)", async (_, use) => {
+    write("package.json", '{ "dependencies": { "absent": "1.0.0" } }');
+    await startForm(`${INDEX}\n${use}`);
+    append("src/ui/tooltip.tsx");
+    expect(await changed()).toBeNull();
+  });
+
   it("does nothing when another project links the same package file", async () => {
     linkSync(at("node_modules/react/index.js"), join(parent, "first.js"));
     await files.takeSnapshot();
